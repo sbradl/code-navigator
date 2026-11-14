@@ -1,0 +1,19 @@
+# Glossary: code navigator
+
+| Term | Definition | Replaces |
+|---|---|---|
+| repository | The thing the developer selects: a local folder under git. Named so that it is clear a repo like git is needed. | code repository, code base, codebase, repo, directory |
+| graph | What the app shows: made of nodes; nodes have dependencies and children. | map |
+| node | An element of the graph. Has dependencies and children. | project, solution, source construct, construct |
+| dependency | A drawn line in the graph between nodes. A thick one means many dependencies between only a few nodes. A method call is a specific dependency. | line, arrow |
+| incoming dependencies | Many nodes depend on that node. | incoming lines |
+| zoom | Drilling down to child nodes to see more detail, or the other way round. | |
+| highlight | Visually marking nodes. There can be different reasons why a node is highlighted. | |
+| reference commit | The commit the diff compares against: the last commit, the state of the last push, or a specific commit. The developer chooses it. | pending, chosen commit |
+| diff | The changes compared to the reference commit. | |
+| source location | Filename, class name, method name and line number. | exact spot, location, line (in code) |
+| agent | An AI agent. | |
+| developer | The person using the app. | user, code reviewer |
+
+Not glossary terms (language- or architecture-specific): solution, project, layers.
+Not glossary terms (technical): app (the word used in conversation for the product).
