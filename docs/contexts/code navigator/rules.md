@@ -24,6 +24,8 @@
 ## A highlight stays until the reference commit changes
 - Example: the agent changed code in a node, the developer lets the agent continue; the node stays highlighted.
 - A node can be highlighted for different reasons; the agent changing code there is one.
+- The diff against the reference commit is calculated and determines what gets highlighted.
+- Example: the reference commit is the last commit; the highlighted nodes are probably the uncommitted changes.
 
 ## The app watches for file changes
 - Example: the agent changes a file; the app highlights the node.
@@ -36,5 +38,12 @@
 - Example: the developer stops the agent in the agent's own terminal.
 
 ## The editor is configurable
-- Example: a preset for a typical IDE.
+- Example: a preset for a typical editor.
 - Example: a custom editor the developer adds.
+
+## Code is changed by agents or developers
+- Example: an agent or a developer edits the code.
+- Example: a git action like pulling changes the code.
+
+## Repository selected is always first
+- Example: code changed and editor opened follow it, independent of each other.

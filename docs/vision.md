@@ -13,8 +13,8 @@ When agents write the code, the developer loses the picture of the repository.
 Today's tools don't close the gap:
 
 - The agent's built-in diffs scroll by too fast or show only part of the change.
-- Good diff viewers exist, but only as a separate tool or inside an IDE, and not every IDE has a good one.
-- Dependency graphs are missing from many IDEs, or very slow.
+- Good diff viewers exist, but only as a separate tool or inside an editor, and not every editor has a good one.
+- Dependency graphs are missing from many editors, or very slow.
 
 ## Who it's for
 
@@ -32,7 +32,7 @@ Today's tools don't close the gap:
 
 - Structure and change in one place: you see where a change sits, not only its lines.
 - Live: unexpected changes show up the moment they happen.
-- Independent of your IDE and its language support.
+- Independent of your editor and its language support.
 - Fast enough to keep open.
 
 ## What it won't be

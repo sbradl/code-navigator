@@ -14,6 +14,9 @@
 | source location | Filename, class name, method name and line number. | exact spot, location, line (in code) |
 | agent | An AI agent. | |
 | developer | The person using the app. | user, code reviewer |
+| editor | An external tool to view and change code. Covers IDEs. | IDE |
+| code | The source code within a repository. | |
+| editor opened | The external tool has been opened. | |
 
 Not glossary terms (language- or architecture-specific): solution, project, layers.
 Not glossary terms (technical): app (the word used in conversation for the product).
