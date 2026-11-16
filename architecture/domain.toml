@@ -1,0 +1,8 @@
+# Architecture rule (guidelines §1.2): domain depends on nothing but the standard library.
+[graph]
+exclude-dev = true
+
+[bans]
+allow = [
+    { crate = "domain", reason = "the crate itself" },
+]

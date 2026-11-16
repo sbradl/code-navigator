@@ -1,0 +1,25 @@
+[tools]
+cargo-deny = "0.20.2"
+
+[tasks.format]
+description = "Check that the code is formatted"
+run = "cargo fmt --all --check"
+
+[tasks.architecture]
+description = "Check the dependency rule between the crates"
+run = [
+    "cargo deny --manifest-path domain/Cargo.toml --config architecture/domain.toml check bans",
+    "cargo deny --manifest-path use_cases/Cargo.toml --config architecture/use_cases.toml check bans",
+]
+
+[tasks.test]
+description = "Run all tests"
+run = "cargo test --workspace"
+
+[tasks.check]
+description = "Everything CI and the pre-push hook run"
+depends = ["format", "architecture", "test"]
+
+[tasks.install-hooks]
+description = "Use the repo's git hooks (pre-push runs `mise run check`)"
+run = "git config core.hooksPath .githooks"

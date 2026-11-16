@@ -1,0 +1,9 @@
+# Architecture rule (guidelines §1.1): use cases depend only on domain.
+[graph]
+exclude-dev = true
+
+[bans]
+allow = [
+    { crate = "use_cases", reason = "the crate itself" },
+    { crate = "domain", reason = "inner layer" },
+]
