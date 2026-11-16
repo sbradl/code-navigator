@@ -1,0 +1,12 @@
+[package]
+name = "adapters"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+eframe = "0.37.0"
+rfd = "0.18.0"
+use_cases = { path = "../use_cases" }
+
+[dev-dependencies]
+egui_kittest = { version = "0.37.0", features = ["eframe"] }

@@ -1,0 +1,9 @@
+{
+  "added": [
+    {
+      "id": "select-repository-on-start",
+      "en": "When you open the app, it asks you right away to select a repository. The window then shows the repository's folder in its title.",
+      "de": "Beim Öffnen fragt die App sofort nach einem Repository. Das Fenster zeigt danach den Ordner des Repositorys im Titel."
+    }
+  ]
+}
