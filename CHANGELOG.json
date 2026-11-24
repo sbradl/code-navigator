@@ -4,6 +4,11 @@
       "id": "select-repository-on-start",
       "en": "When you open the app, it asks you right away to select a repository. The window then shows the repository's folder in its title.",
       "de": "Beim Öffnen fragt die App sofort nach einem Repository. Das Fenster zeigt danach den Ordner des Repositorys im Titel."
+    },
+    {
+      "id": "top-level-nodes-on-a-ring",
+      "en": "After you select a repository, the graph shows its top-level nodes by name, as circles on a ring. While the repository is being scanned, the window shows \"Scanning...\". A folder or Cargo.toml that can't be read shows as a red node; hover over it to see why.",
+      "de": "Nach der Auswahl eines Repositorys zeigt der Graph dessen oberste Knoten mit Namen als Kreise auf einem Ring. Während das Repository durchsucht wird, zeigt das Fenster \"Scanning...\". Ein Ordner oder eine Cargo.toml, die sich nicht lesen lässt, erscheint als roter Knoten; der Tooltip zeigt den Grund."
     }
   ]
 }
