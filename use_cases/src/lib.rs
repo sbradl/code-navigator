@@ -1,15 +1,25 @@
 mod file_tree;
+mod graph;
+mod graph_layout;
+mod graph_view_model;
 mod node;
 mod repository;
 mod repository_selector;
+mod ring_layout;
 mod rust_visitor;
+mod scan_repository;
 mod select_repository;
 mod visitor;
 
 pub use file_tree::{Directory, File};
+pub use graph::Graph;
+pub use graph_layout::GraphLayout;
+pub use graph_view_model::{GraphViewModel, NodeViewModel};
 pub use node::Node;
 pub use repository::{InvalidRepository, Repository};
 pub use repository_selector::RepositorySelector;
+pub use ring_layout::RingLayout;
 pub use rust_visitor::RustVisitor;
+pub use scan_repository::ScanRepositoryUseCase;
 pub use select_repository::SelectRepositoryUseCase;
 pub use visitor::Visitor;

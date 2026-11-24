@@ -1,63 +1,82 @@
 use std::io;
 
-use crate::{Directory, File, Node, Visitor};
+use crate::{Directory, File, Graph, Node, Visitor};
 
 #[derive(Default)]
 pub struct RustVisitor {
-    top_level_nodes: Vec<Node>,
+    nodes: Vec<Node>,
     folder_path: Vec<String>,
     workspace_depth: usize,
     workspace_members: Vec<String>,
 }
 
 impl RustVisitor {
-    pub fn top_level_nodes(self) -> Vec<Node> {
-        self.top_level_nodes
+    pub fn graph(self) -> Graph {
+        Graph { nodes: self.nodes }
     }
 }
 
 impl Visitor for RustVisitor {
-    fn visit_directory(&mut self, directory: &dyn Directory) -> io::Result<()> {
+    fn visit_directory(&mut self, directory: &dyn Directory) {
         self.folder_path.push(directory.name());
-        let result = self.visit_contents(directory);
+        if let Err(error) = self.visit_contents(directory) {
+            self.add_error_node(error);
+        }
         self.folder_path.pop();
         if self.folder_path.len() < self.workspace_depth {
             self.leave_workspace();
         }
-        result
     }
 
-    fn visit_file(&mut self, file: &dyn File) -> io::Result<()> {
-        let manifest = parse_manifest(&file.content()?)?;
-        if manifest.contains_key("workspace") {
-            self.enter_workspace(&manifest);
-        } else if !self.is_workspace_member() {
-            self.top_level_nodes.push(Node {
-                name: package_name(&manifest),
-            });
+    fn visit_file(&mut self, file: &dyn File) {
+        match file.content().and_then(|content| parse_manifest(&content)) {
+            Ok(manifest) => self.visit_manifest(&manifest),
+            Err(error) => self.add_error_node(error),
         }
-        Ok(())
     }
 }
 
 impl RustVisitor {
+    fn visit_manifest(&mut self, manifest: &toml::Table) {
+        if manifest.contains_key("workspace") {
+            self.enter_workspace(manifest);
+        } else if !self.is_workspace_member() {
+            self.nodes.push(Node {
+                name: package_name(manifest),
+                error: None,
+            });
+        }
+    }
+
+    fn add_error_node(&mut self, error: io::Error) {
+        // shortcut: errors inside a workspace are left out, until they become child nodes
+        if self.is_inside_workspace() {
+            return;
+        }
+        self.nodes.push(Node {
+            name: self.folder_name(),
+            error: Some(error.to_string()),
+        });
+    }
+
     fn visit_contents(&mut self, directory: &dyn Directory) -> io::Result<()> {
         if let Some(manifest) = manifest_of(directory)? {
-            self.visit_file(manifest.as_ref())?;
+            self.visit_file(manifest.as_ref());
         }
         self.visit_subdirectories(directory)
     }
 
     fn visit_subdirectories(&mut self, directory: &dyn Directory) -> io::Result<()> {
         for subdirectory in directory.directories()? {
-            self.visit_directory(subdirectory.as_ref())?;
+            self.visit_directory(subdirectory.as_ref());
         }
         Ok(())
     }
 
     fn enter_workspace(&mut self, manifest: &toml::Table) {
-        self.top_level_nodes.push(Node {
+        self.nodes.push(Node {
             name: self.folder_name(),
+            error: None,
         });
         self.workspace_depth = self.folder_path.len();
         self.workspace_members = workspace_members(manifest);
@@ -66,6 +85,10 @@ impl RustVisitor {
     fn leave_workspace(&mut self) {
         self.workspace_depth = 0;
         self.workspace_members.clear();
+    }
+
+    fn is_inside_workspace(&self) -> bool {
+        self.workspace_depth > 0
     }
 
     fn is_workspace_member(&self) -> bool {
@@ -134,6 +157,7 @@ mod tests {
         name: String,
         directories: Vec<StubDirectory>,
         files: Vec<StubFile>,
+        unreadable: bool,
     }
 
     impl StubDirectory {
@@ -142,7 +166,25 @@ mod tests {
                 name: name.to_string(),
                 directories: Vec::new(),
                 files: Vec::new(),
+                unreadable: false,
             }
+        }
+
+        fn unreadable(name: &str) -> Self {
+            Self {
+                unreadable: true,
+                ..Self::new(name)
+            }
+        }
+
+        fn check_readable(&self) -> io::Result<()> {
+            if self.unreadable {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "permission denied",
+                ));
+            }
+            Ok(())
         }
 
         fn with_file(mut self, name: &str, content: &str) -> Self {
@@ -165,6 +207,7 @@ mod tests {
         }
 
         fn directories(&self) -> io::Result<Vec<Box<dyn Directory>>> {
+            self.check_readable()?;
             Ok(self
                 .directories
                 .iter()
@@ -173,6 +216,7 @@ mod tests {
         }
 
         fn files(&self) -> io::Result<Vec<Box<dyn File>>> {
+            self.check_readable()?;
             Ok(self
                 .files
                 .iter()
@@ -198,14 +242,13 @@ mod tests {
     }
 
     fn top_level_nodes_of(root: &StubDirectory) -> Vec<Node> {
-        let mut visitor = RustVisitor::default();
-        visitor.visit_directory(root).unwrap();
-        visitor.top_level_nodes()
+        graph_of(root).nodes
     }
 
     fn node(name: &str) -> Node {
         Node {
             name: name.to_string(),
+            error: None,
         }
     }
 
@@ -327,5 +370,80 @@ mod tests {
             top_level_nodes_of(&root),
             vec![node("shop"), node("shop-deep")]
         );
+    }
+
+    fn graph_of(root: &StubDirectory) -> Graph {
+        let mut visitor = RustVisitor::default();
+        visitor.visit_directory(root);
+        visitor.graph()
+    }
+
+    #[test]
+    fn the_graph_of_a_single_crate_has_one_node_named_after_its_package() {
+        let root =
+            StubDirectory::new("my-repo").with_file("Cargo.toml", "[package]\nname = \"shop\"\n");
+
+        assert_eq!(graph_of(&root).nodes, vec![node("shop")]);
+    }
+
+    fn assert_error_node_then_shop(nodes: &[Node]) {
+        let names: Vec<&str> = nodes.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, vec!["billing", "shop"]);
+        assert!(
+            nodes[0]
+                .error
+                .as_deref()
+                .is_some_and(|error| !error.is_empty())
+        );
+        assert_eq!(nodes[1].error, None);
+    }
+
+    #[test]
+    fn a_broken_crate_does_not_hide_the_others() {
+        let root = StubDirectory::new("my-repo")
+            .with_directory(StubDirectory::new("billing").with_file("Cargo.toml", "[package"))
+            .with_directory(
+                StubDirectory::new("shop").with_file("Cargo.toml", "[package]\nname = \"shop\"\n"),
+            );
+
+        assert_error_node_then_shop(&graph_of(&root).nodes);
+    }
+
+    #[test]
+    fn an_unreadable_folder_does_not_hide_the_others() {
+        let root = StubDirectory::new("my-repo")
+            .with_directory(StubDirectory::unreadable("billing"))
+            .with_directory(
+                StubDirectory::new("shop").with_file("Cargo.toml", "[package]\nname = \"shop\"\n"),
+            );
+
+        assert_error_node_then_shop(&graph_of(&root).nodes);
+    }
+
+    #[test]
+    fn an_unreadable_folder_inside_a_workspace_is_left_out_of_the_graph() {
+        let root = StubDirectory::new("my-repo")
+            .with_file("Cargo.toml", "[workspace]\nmembers = [\"shop\"]\n")
+            .with_directory(
+                StubDirectory::new("shop").with_file("Cargo.toml", "[package]\nname = \"shop\"\n"),
+            )
+            .with_directory(StubDirectory::unreadable("target"));
+
+        assert_eq!(graph_of(&root).nodes, vec![node("my-repo")]);
+    }
+
+    #[test]
+    fn a_broken_member_of_a_workspace_is_left_out_of_the_graph() {
+        let root = StubDirectory::new("my-repo")
+            .with_file(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"shop\", \"billing\"]\n",
+            )
+            .with_directory(
+                StubDirectory::new("shop").with_file("Cargo.toml", "[package]\nname = \"shop\"\n"),
+            )
+            .with_directory(StubDirectory::new("billing").with_file("Cargo.toml", "[package"));
+
+        assert_eq!(graph_of(&root).nodes, vec![node("my-repo")]);
     }
 }
