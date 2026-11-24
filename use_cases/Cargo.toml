@@ -3,5 +3,3 @@ name = "use_cases"
 version.workspace = true
 edition.workspace = true
 
-[dependencies]
-domain = { path = "../domain" }

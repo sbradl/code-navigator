@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use adapters::{FileSystemRepositorySelector, MainWindow, show_error};
+use app::{FileSystemRepositorySelector, MainWindow, show_error};
 
 fn main() -> ExitCode {
     match app::start(Rc::new(FileSystemRepositorySelector)) {

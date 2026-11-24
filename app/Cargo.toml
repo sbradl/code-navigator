@@ -4,9 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-domain = { path = "../domain" }
+eframe = "0.37.0"
+rfd = "0.18.0"
 use_cases = { path = "../use_cases" }
-adapters = { path = "../adapters" }
 
 [dev-dependencies]
 egui_kittest = { version = "0.37.0", features = ["eframe"] }

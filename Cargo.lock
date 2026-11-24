@@ -127,16 +127,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "adapters"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui_kittest",
- "rfd",
- "use_cases",
-]
-
-[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -199,9 +189,9 @@ dependencies = [
 name = "app"
 version = "0.1.0"
 dependencies = [
- "adapters",
- "domain",
+ "eframe",
  "egui_kittest",
+ "rfd",
  "use_cases",
 ]
 
@@ -773,10 +763,6 @@ checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
 ]
-
-[[package]]
-name = "domain"
-version = "0.1.0"
 
 [[package]]
 name = "downcast-rs"
@@ -3434,9 +3420,6 @@ dependencies = [
 [[package]]
 name = "use_cases"
 version = "0.1.0"
-dependencies = [
- "domain",
-]
 
 [[package]]
 name = "utf8_iter"

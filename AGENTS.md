@@ -5,18 +5,24 @@
 - Trunk: `main`
 
 ## Architecture
-Read `DDD-CleanArchitecture-Guidelines.md` before planning, writing or reviewing code. It binds this project; its MUST rules are not negotiable. The decisions below override its DEFAULTs or fill its gaps.
+Read `DDD-CleanArchitecture-Guidelines.md` before planning, writing or reviewing code. It binds this project; its MUST rules are not negotiable, except the two retired below. The decisions below override its DEFAULTs or fill its gaps.
+
+### Retired guideline rules
+The app is small; adapting languages easily matters more than strict layering.
+- §1.2 "the domain has zero package references": `use_cases` may use crates, but no UI or OS-dialog crates.
+- §5.2 "a command returns nothing or the new ID": use cases return their result.
 
 ### Decisions
-- **Crates.** `domain`, `use_cases`, `adapters`, `app`. `adapters` and `app` are both the outermost ring. Everything platform dependent lives in `adapters`: UI, OS dialogs, file system, language support. `app` is `main` plus wiring.
+- **Crates.** `use_cases` (use cases, services, ports, language support) and `app` (UI, adapters, `main`, wiring). `app` depends on `use_cases`, never the other way round.
+- **Language support lives in `use_cases`.** Each language is a visitor over directories and files; the visitor walks the tree itself. Directory and file are small interfaces in `use_cases`; their implementations live in `app` and come from the file system adapter.
 - **Errors are return values** (`Result`), in every crate. Input errors go back to `app`, which shows them in a message box. Why: the guidelines allow one style per project, and Rust has no exceptions.
-- **Use case = command + use case.** The command is plain data named as a verb (`SelectRepository`); `<Command>UseCase` holds the ports and runs it in `handle`. "UseCase", where the guidelines say "Handler": the user's choice.
-- **Ports live in `use_cases`, adapters implement them.** Input ports ask for data (`RepositorySelector`). Output ports are Clean Architecture presenters: `<Thing>Presenter::present(<Thing>Dto)` plus one method per other outcome (`selection_canceled`). Use cases return nothing but the input error; every outcome goes through a presenter. DTOs carry plain data, never domain objects. Why: the guidelines say nothing about presenters.
-- **Domain events stay inside `use_cases`.** The aggregate records them; separate handlers in `use_cases` react; use cases are short-lived and subscribe to nothing. `app` wires which handler reacts to which event. Only plain data leaves through ports.
+- **Use cases.** `<Name>UseCase` holds the ports and runs in `handle`, which returns the result (`Option` for a canceled selection, `Result` for an input error). "UseCase", where the guidelines say "Handler": the user's choice.
+- **Ports live in `use_cases`, `app` implements them.** Ports ask for data (`RepositorySelector`).
+- **Domain events stay inside `use_cases`.** The aggregate records them; separate handlers in `use_cases` react; use cases are short-lived and subscribe to nothing. `app` wires which handler reacts to which event.
 - **UI stack:** egui + eframe (wgpu) for windows, `rfd` for OS dialogs. Linux and Windows are both required.
 
 ### Tests
-- Architecture rules: cargo-deny, one config per inner crate in `architecture/`.
+- Architecture rules: cargo-deny, `architecture/use_cases.toml` bans UI and OS-dialog crates from `use_cases`.
 - UI: `egui_kittest`, with stub implementations of the ports. OS dialogs and `main` are thin wrappers, checked by hand.
 
 ## Code

@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use eframe::egui::ViewportCommand;
 use use_cases::RepositorySelector;
 
 struct SelectorStub {
@@ -47,9 +48,8 @@ fn the_main_window_shows_the_selected_repository_as_title() {
 
     harness.step();
 
-    // app has no egui dependency, so it checks the printed window commands instead of comparing them
     let commands = &harness.output().viewport_output[&harness.ctx.viewport_id()].commands;
-    assert!(format!("{commands:?}").contains(r#"Title("/home/me/shop")"#));
+    assert!(commands.contains(&ViewportCommand::Title("/home/me/shop".into())));
 }
 
 #[test]
