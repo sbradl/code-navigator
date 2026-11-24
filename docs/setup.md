@@ -9,3 +9,6 @@
 ## Commits
 - Changelog languages: en, de
 - Claude attribution: keep
+
+## Build
+- User's turn: never
