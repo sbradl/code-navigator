@@ -73,8 +73,10 @@ mod tests {
     fn layout_of_a_graph_with_one_node_puts_it_at_the_center() {
         let graph = Graph {
             nodes: vec![Node {
+                id: 0,
                 name: "shop".into(),
                 error: None,
+                dependencies: Vec::new(),
             }],
         };
 
@@ -93,8 +95,10 @@ mod tests {
     fn layout_of_a_node_with_an_error_is_red_and_carries_the_error() {
         let graph = Graph {
             nodes: vec![Node {
+                id: 0,
                 name: "shop".into(),
                 error: Some("broken Cargo.toml".into()),
+                dependencies: Vec::new(),
             }],
         };
 
@@ -106,8 +110,10 @@ mod tests {
 
     fn node(name: &str) -> Node {
         Node {
+            id: 0,
             name: name.into(),
             error: None,
+            dependencies: Vec::new(),
         }
     }
 

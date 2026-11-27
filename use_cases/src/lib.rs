@@ -1,3 +1,4 @@
+mod dependency;
 mod file_tree;
 mod graph;
 mod graph_layout;
@@ -11,6 +12,7 @@ mod scan_repository;
 mod select_repository;
 mod visitor;
 
+pub use dependency::Dependency;
 pub use file_tree::{Directory, File};
 pub use graph::Graph;
 pub use graph_layout::GraphLayout;
