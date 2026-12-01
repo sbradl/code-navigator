@@ -1,3 +1,6 @@
+// no console window beside the app on Windows; debug builds keep it for messages
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::process::ExitCode;
 use std::rc::Rc;
 
