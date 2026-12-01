@@ -1,4 +1,5 @@
 mod choose_editor;
+mod commit;
 mod connected_order;
 mod dependency;
 mod diff;
@@ -30,6 +31,7 @@ mod typescript_visitor;
 mod visitor;
 
 pub use choose_editor::ChooseEditorUseCase;
+pub use commit::{Commit, CommitHistory, ListRecentCommitsUseCase};
 pub use dependency::Dependency;
 pub use diff::{Diff, FileDiff, Hunk};
 pub use dotnet_visitor::DotNetVisitor;

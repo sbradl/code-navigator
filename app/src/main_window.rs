@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{CentralPanel, Panel, Ui, ViewportCommand};
 use use_cases::{
-    ChooseEditorUseCase, Diff, Editor, EditorSettings, ExportGraphUseCase, Graph,
-    OpenEditorUseCase, ProgramLauncher, Repository, RingLayout, ShowGraphUseCase,
+    ChooseEditorUseCase, Commit, CommitHistory, Diff, Editor, EditorSettings, ExportGraphUseCase,
+    Graph, ListRecentCommitsUseCase, OpenEditorUseCase, ProgramLauncher, Repository, RingLayout,
+    ShowGraphUseCase,
 };
 
 use crate::ScanResult;
@@ -27,6 +28,7 @@ pub struct Services {
     pub launcher: Rc<dyn ProgramLauncher>,
     pub editor_settings: Rc<dyn EditorSettings>,
     pub file_saver: Rc<dyn FileSaver>,
+    pub commit_history: Rc<dyn CommitHistory>,
 }
 
 pub struct MainWindow {
@@ -51,6 +53,8 @@ pub struct MainWindow {
     editor: Editor,
     editor_window: EditorWindow,
     file_saver: Rc<dyn FileSaver>,
+    list_commits: ListRecentCommitsUseCase,
+    commits: Vec<Commit>,
     top_bar: TopBar,
     diff_panel: DiffPanel,
     message: Option<String>,
@@ -85,6 +89,8 @@ impl MainWindow {
             choose_editor,
             editor_window: EditorWindow::default(),
             file_saver: services.file_saver,
+            list_commits: ListRecentCommitsUseCase::new(services.commit_history),
+            commits: Vec::new(),
             top_bar: TopBar::default(),
             diff_panel: DiffPanel::default(),
             message: None,
@@ -169,6 +175,8 @@ impl MainWindow {
             }
             self.outdated = true;
             self.diff_panel.refresh();
+            // a commit changes the diff too, so the list stays current
+            self.commits = self.list_commits.handle();
         }
     }
 
@@ -186,6 +194,7 @@ impl MainWindow {
             selected: self.selected.len(),
             restricted: self.restriction.is_some(),
             diff_shown: self.diff_panel.open,
+            commits: &self.commits,
         };
         Panel::top("top bar")
             .show(ui, |ui| self.top_bar.show(ui, &path, &status, state))
@@ -408,6 +417,23 @@ mod tests {
         }
     }
 
+    struct CommitsStub;
+
+    impl CommitHistory for CommitsStub {
+        fn recent_commits(&self) -> Result<Vec<Commit>, String> {
+            let commit = |hash: &str, message: &str| Commit {
+                hash: hash.to_string(),
+                date: "2026-11-30 14:02".to_string(),
+                author: "Ada".to_string(),
+                message: message.to_string(),
+            };
+            Ok(vec![
+                commit("aaaa111", "Add the cart"),
+                commit("bbbb222", "Fix billing"),
+            ])
+        }
+    }
+
     struct World {
         launcher: Rc<LauncherSpy>,
         saver: Rc<SaverSpy>,
@@ -446,6 +472,7 @@ mod tests {
             launcher: world.launcher.clone(),
             editor_settings: world.settings.clone(),
             file_saver: world.saver.clone(),
+            commit_history: Rc::new(CommitsStub),
         };
         (
             MainWindow::new(Repository::new("/home/me/shop").unwrap(), services),
@@ -675,6 +702,40 @@ mod tests {
                 .as_ref()
                 .map(|editor| editor.name.as_str()),
             Some("Zed")
+        );
+    }
+
+    #[test]
+    fn a_commit_of_the_last_week_picked_by_filter_becomes_the_reference_commit() {
+        let (window, world) = window(|| Some(Ok(shop())));
+        world.diffs.send(Ok(Diff::default())).unwrap();
+        let mut harness = harness(window);
+        harness
+            .get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Compare with")
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("Specific commit").click();
+        harness.run_steps(2);
+
+        harness
+            .get_by_role(eframe::egui::accesskit::Role::TextInput)
+            .focus();
+        harness.run_steps(2);
+        harness
+            .get_by_role(eframe::egui::accesskit::Role::TextInput)
+            .type_text("billing");
+        harness.run_steps(2);
+        harness
+            .get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Commit")
+            .click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label_contains("Add the cart").is_none());
+        harness.get_by_label_contains("Fix billing").click();
+        harness.run_steps(2);
+
+        assert_eq!(
+            world.references.try_recv(),
+            Ok(ReferenceCommit::Specific("bbbb222".to_string()))
         );
     }
 }

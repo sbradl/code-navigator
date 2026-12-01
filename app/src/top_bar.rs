@@ -1,5 +1,5 @@
 use eframe::egui::{Button, ComboBox, TextEdit, Ui};
-use use_cases::ReferenceCommit;
+use use_cases::{Commit, ReferenceCommit};
 
 #[derive(Debug, PartialEq)]
 pub enum TopBarAction {
@@ -16,8 +16,10 @@ pub enum TopBarAction {
 
 /// What the buttons depend on.
 #[derive(Clone, Copy)]
-pub struct State {
+pub struct State<'a> {
     pub selected: usize,
+    /// The commits of the last week, to pick a specific reference commit from.
+    pub commits: &'a [Commit],
     pub restricted: bool,
     pub diff_shown: bool,
 }
@@ -32,7 +34,9 @@ enum Choice {
 /// The way back up the zoom levels, the reference commit, and buttons for the diff and the editor.
 pub struct TopBar {
     choice: Choice,
+    /// Filters the commits, or names one by hash.
     commit: String,
+    picked: Option<Commit>,
 }
 
 impl Default for TopBar {
@@ -40,6 +44,7 @@ impl Default for TopBar {
         Self {
             choice: Choice::LastCommit,
             commit: String::new(),
+            picked: None,
         }
     }
 }
@@ -51,19 +56,19 @@ impl TopBar {
         ui: &mut Ui,
         path: &[(usize, String)],
         status: &str,
-        state: State,
+        state: State<'_>,
     ) -> Vec<TopBarAction> {
         let mut actions = Vec::new();
         ui.horizontal(|ui| show_path(ui, path, &mut actions));
         ui.horizontal(|ui| {
-            actions.extend(self.show_reference_commit(ui));
+            actions.extend(self.show_reference_commit(ui, state.commits));
             actions.extend(show_buttons(ui, state));
             ui.label(status);
         });
         actions
     }
 
-    fn show_reference_commit(&mut self, ui: &mut Ui) -> Option<TopBarAction> {
+    fn show_reference_commit(&mut self, ui: &mut Ui, commits: &[Commit]) -> Option<TopBarAction> {
         let before = self.choice;
         ComboBox::from_label("Compare with")
             .selected_text(choice_name(self.choice))
@@ -73,7 +78,7 @@ impl TopBar {
                 }
             });
         match self.choice {
-            Choice::Specific => self.show_specific_commit(ui),
+            Choice::Specific => self.show_specific_commit(ui, commits),
             Choice::LastCommit if before != self.choice => {
                 Some(TopBarAction::Compare(ReferenceCommit::LastCommit))
             }
@@ -84,24 +89,54 @@ impl TopBar {
         }
     }
 
-    fn show_specific_commit(&mut self, ui: &mut Ui) -> Option<TopBarAction> {
+    /// A dropdown of the recent commits that match the text, and the text itself as a commit hash.
+    fn show_specific_commit(&mut self, ui: &mut Ui, commits: &[Commit]) -> Option<TopBarAction> {
         ui.add(
             TextEdit::singleline(&mut self.commit)
-                .hint_text("commit")
-                .desired_width(90.0),
+                .hint_text("filter or commit hash")
+                .desired_width(140.0),
         );
+        let picked = self.show_commits(ui, commits);
         let apply = ui.add_enabled(
             ReferenceCommit::is_valid(&self.commit),
             Button::new("Apply"),
         );
-        let commit = ReferenceCommit::specific(&self.commit)
+        let typed = ReferenceCommit::specific(&self.commit)
             .ok()
             .filter(|_| apply.clicked());
-        commit.map(TopBarAction::Compare)
+        picked.or(typed).map(TopBarAction::Compare)
+    }
+
+    fn show_commits(&mut self, ui: &mut Ui, commits: &[Commit]) -> Option<ReferenceCommit> {
+        let matching: Vec<&Commit> = commits
+            .iter()
+            .filter(|commit| commit.matches(&self.commit))
+            .collect();
+        let shown = match &self.picked {
+            Some(commit) => commit.label(),
+            None => format!("{} commits of the last week", matching.len()),
+        };
+        let mut picked = None;
+        ComboBox::from_label("Commit")
+            .selected_text(shown)
+            .width(380.0)
+            .show_ui(ui, |ui| {
+                for commit in matching {
+                    if ui
+                        .selectable_label(self.picked.as_ref() == Some(commit), commit.label())
+                        .clicked()
+                    {
+                        picked = Some(commit.clone());
+                    }
+                }
+            });
+        let commit = picked?;
+        self.picked = Some(commit.clone());
+        ReferenceCommit::specific(&commit.hash).ok()
     }
 }
 
-fn show_buttons(ui: &mut Ui, state: State) -> Vec<TopBarAction> {
+fn show_buttons(ui: &mut Ui, state: State<'_>) -> Vec<TopBarAction> {
     let diff_button = match (state.diff_shown, state.selected) {
         (true, 0) => ("Hide diff".to_string(), TopBarAction::HideDiff),
         (false, 0) => ("Show diff".to_string(), TopBarAction::ShowDiff),

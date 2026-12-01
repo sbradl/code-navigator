@@ -47,6 +47,7 @@ pub fn start(
 fn services_for(path: String) -> Services {
     Services {
         changes: watch_changes(GitDiffSource::new(&path)),
+        commit_history: Rc::new(GitDiffSource::new(&path)),
         scan: Box::new(move || {
             let path = path.clone();
             run_in_background(move || scan(path))

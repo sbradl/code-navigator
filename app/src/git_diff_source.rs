@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use use_cases::{DiffSource, ReferenceCommit};
+use use_cases::{Commit, CommitHistory, DiffSource, ReferenceCommit};
 
 /// Asks the git command line, so no git library is needed; paths come relative to the repository folder.
 pub struct GitDiffSource {
@@ -63,6 +63,31 @@ impl DiffSource for GitDiffSource {
     }
 }
 
+/// Fields split by the unit separator, which commit messages do not hold.
+const LOG_FORMAT: &str = "--format=%H%x1f%ad%x1f%an%x1f%s";
+
+impl CommitHistory for GitDiffSource {
+    fn recent_commits(&self) -> Result<Vec<Commit>, String> {
+        let log = self.git(&[
+            "log",
+            "--since=1.week",
+            "--date=format:%Y-%m-%d %H:%M",
+            LOG_FORMAT,
+        ])?;
+        Ok(log.lines().filter_map(commit_of).collect())
+    }
+}
+
+fn commit_of(line: &str) -> Option<Commit> {
+    let mut fields = line.split('\u{1f}');
+    Some(Commit {
+        hash: fields.next()?.to_string(),
+        date: fields.next()?.to_string(),
+        author: fields.next()?.to_string(),
+        message: fields.next()?.to_string(),
+    })
+}
+
 fn added_file(name: &str, content: &str) -> String {
     let lines: String = content.lines().map(|line| format!("+{line}\n")).collect();
     let count = content.lines().count();
@@ -92,6 +117,23 @@ mod tests {
 
         assert_eq!(diff.files[0].file, "src/new.rs");
         assert_eq!(diff.files[0].hunks[0].changed, vec![(1, 2)]);
+    }
+
+    #[test]
+    fn a_log_line_is_a_commit() {
+        let commit = commit_of("a1b2c3\u{1f}2026-11-30 14:02\u{1f}Ada\u{1f}Add the cart").unwrap();
+
+        assert_eq!(
+            (commit.hash.as_str(), commit.message.as_str()),
+            ("a1b2c3", "Add the cart")
+        );
+    }
+
+    #[test]
+    fn this_repository_lists_its_recent_commits_or_none() {
+        let commits = GitDiffSource::new(env!("CARGO_MANIFEST_DIR")).recent_commits();
+
+        assert!(commits.is_ok_and(|commits| commits.iter().all(|commit| commit.hash.len() == 40)));
     }
 
     #[test]

@@ -49,6 +49,11 @@
       "id": "neovim",
       "en": "Neovim is among the editors, opened in Windows Terminal, kitty, WezTerm or Konsole.",
       "de": "Neovim steht unter den Editoren, geöffnet in Windows Terminal, kitty, WezTerm oder Konsole."
+    },
+    {
+      "id": "pick-reference-commit",
+      "en": "With \"Specific commit\", a dropdown lists the commits of the last week with hash, date, author and message; the field beside it filters them by message, author or hash, or takes any commit hash with \"Apply\".",
+      "de": "Bei \"Specific commit\" listet eine Auswahlliste die Commits der letzten Woche mit Hash, Datum, Autor und Nachricht; das Feld daneben filtert sie nach Nachricht, Autor oder Hash oder nimmt mit \"Apply\" einen beliebigen Commit-Hash."
     }
   ],
   "changed": [
