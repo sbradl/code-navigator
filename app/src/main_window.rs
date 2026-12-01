@@ -303,7 +303,10 @@ impl MainWindow {
             GraphAction::ZoomTo(node) => self.zoom_to(Some(node)),
             GraphAction::OpenEditor(node) => self.open_editor_at(node),
             GraphAction::ShowDiff(node) => self.diff_panel.show_nodes(vec![node]),
-            GraphAction::RestrictTo(node) => self.restrict(Some(self.with_selected(node))),
+            GraphAction::RestrictTo(node) => {
+                self.restrict(Some(self.with_selected(node)));
+                self.zoom_to(Some(node));
+            }
         }
     }
 
@@ -646,8 +649,12 @@ mod tests {
         harness.get_by_label("shop").click_secondary();
         harness.run_steps(2);
         harness.get_by_label("Show only this and changes").click();
-        harness.run_steps(2);
+        harness.run_steps(60);
         assert!(harness.query_by_label("billing").is_none());
+        assert!(
+            harness.query_by_label("Cart.cs").is_some(),
+            "the view glides onto shop, which opens"
+        );
 
         harness.get_by_label("Show all nodes").click();
         harness.run_steps(2);

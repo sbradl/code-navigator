@@ -37,7 +37,9 @@ pub enum GraphAction {
 pub struct GraphRenderer {
     view_model: GraphViewModel,
     camera: Option<Camera>,
-    target: Option<Camera>,
+    /// Where the view is gliding to: a node, or `None` for the whole graph. Its camera is
+    /// worked out anew every frame, as a new layout may move the node.
+    target: Option<Option<usize>>,
     lines: (Vec<usize>, Vec<DependencyViewModel>),
     /// The open nodes around the middle of the view, from the top level down.
     location: Vec<usize>,
@@ -82,7 +84,7 @@ impl GraphRenderer {
 
     /// Moves the view smoothly onto `node`, or onto the whole graph.
     pub fn zoom_to(&mut self, node: Option<usize>) {
-        self.target = Some(self.camera_on(node));
+        self.target = Some(node);
     }
 
     /// `dependencies` gives the lines between the nodes shown.
@@ -126,9 +128,10 @@ impl GraphRenderer {
             camera.center -= background.drag_delta() / camera.scale;
             self.target = None;
         }
-        if let Some(target) = self.target {
+        if let Some(node) = self.target {
+            let target = self.camera_on(node);
             camera = camera.toward(target);
-            self.target = (camera != target).then_some(target);
+            self.target = (camera != target).then_some(node);
             ui.ctx().request_repaint();
         }
         self.camera = Some(camera);
