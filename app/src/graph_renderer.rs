@@ -293,7 +293,7 @@ impl GraphRenderer {
 }
 
 impl Camera {
-    fn to_screen(&self, point: Pos2, area: Rect) -> Pos2 {
+    fn to_screen(self, point: Pos2, area: Rect) -> Pos2 {
         area.center() + (point - self.center) * self.scale
     }
 
