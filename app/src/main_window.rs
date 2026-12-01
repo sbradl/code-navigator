@@ -234,7 +234,7 @@ impl MainWindow {
                 // a send error only means the change feed is gone
                 let _ = self.changes.reference.send(reference);
             }
-            TopBarAction::ShowDiff => self.diff_panel.show_nodes(self.selected.clone()),
+            TopBarAction::ShowDiff => self.show_diff_of(self.selected.clone()),
             TopBarAction::HideDiff => self.diff_panel.open = false,
             TopBarAction::ShowAll => self.restrict(None),
             TopBarAction::ChooseEditor => self.editor_window.open(&self.editor),
@@ -255,6 +255,15 @@ impl MainWindow {
         Panel::right("diff")
             .default_size(width)
             .show(ui, |ui| diff_panel.show(ui, graph, diff));
+    }
+
+    /// The dropdown shows the file or folder holding the nodes' code.
+    fn show_diff_of(&mut self, nodes: Vec<usize>) {
+        let path = match &self.graph {
+            GraphState::Done(graph) if !nodes.is_empty() => graph.shared_path(&nodes),
+            _ => None,
+        };
+        self.diff_panel.show_nodes(nodes, path);
     }
 
     fn export_graph(&mut self) {
@@ -302,7 +311,7 @@ impl MainWindow {
             GraphAction::ClearSelection => self.selected.clear(),
             GraphAction::ZoomTo(node) => self.zoom_to(Some(node)),
             GraphAction::OpenEditor(node) => self.open_editor_at(node),
-            GraphAction::ShowDiff(node) => self.diff_panel.show_nodes(vec![node]),
+            GraphAction::ShowDiff(node) => self.show_diff_of(vec![node]),
             GraphAction::RestrictTo(node) => {
                 self.restrict(Some(self.with_selected(node)));
                 self.zoom_to(Some(node));
@@ -744,5 +753,26 @@ mod tests {
             world.references.try_recv(),
             Ok(ReferenceCommit::Specific("bbbb222".to_string()))
         );
+    }
+
+    #[test]
+    fn show_diff_of_a_node_chooses_its_file_in_the_dropdown() {
+        let (window, world) = window(|| Some(Ok(shop())));
+        world.diffs.send(Ok(Diff::parse(TWO_CHANGES))).unwrap();
+        let mut harness = harness(window);
+        harness.get_by_label("shop").click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Zoom to").click();
+        harness.run_steps(60);
+
+        harness.get_by_label("Cart.cs").click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Show diff").click();
+        harness.run_steps(2);
+
+        let dropdown = harness
+            .get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "File or folder");
+        assert_eq!(dropdown.value().as_deref(), Some("shop/Cart.cs"));
+        assert!(harness.query_by_label("+b").is_none());
     }
 }

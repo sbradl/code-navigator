@@ -27,10 +27,11 @@ impl Default for DiffPanel {
 }
 
 impl DiffPanel {
-    /// Opens the panel on the changes of `nodes`; all changes when empty.
-    pub fn show_nodes(&mut self, nodes: Vec<usize>) {
+    /// Opens the panel on the changes of `nodes` in `path`; all changes when both are empty.
+    pub fn show_nodes(&mut self, nodes: Vec<usize>, path: Option<String>) {
         self.open = true;
         self.nodes = nodes;
+        self.path = path;
         self.refresh();
     }
 

@@ -130,6 +130,35 @@ impl Graph {
         changed
     }
 
+    /// The file or folder holding the code of all `nodes`, relative to the
+    /// repository; `None` when that is the repository itself.
+    pub fn shared_path(&self, nodes: &[usize]) -> Option<String> {
+        let paths: Vec<String> = nodes
+            .iter()
+            .map(|node| self.path_of(*node))
+            .collect::<Option<_>>()?;
+        let mut shared: Vec<&str> = paths.first()?.split('/').collect();
+        for path in &paths[1..] {
+            let same = shared
+                .iter()
+                .zip(path.split('/'))
+                .take_while(|(a, b)| *a == b)
+                .count();
+            shared.truncate(same);
+        }
+        Some(shared.join("/")).filter(|path| !path.is_empty())
+    }
+
+    /// A node with neither file nor folder, like a solution, holds the code of its children.
+    fn path_of(&self, node: usize) -> Option<String> {
+        let node = &self.nodes[node];
+        match (&node.location, &node.folder) {
+            (Some(location), _) => Some(location.file.clone()),
+            (None, Some(folder)) => Some(folder.clone()),
+            (None, None) => self.shared_path(&node.children),
+        }
+    }
+
     /// True when `node` or a node beneath it holds some of `lines` of `file`.
     pub fn holds_beneath(&self, node: usize, file: &str, lines: Option<(usize, usize)>) -> bool {
         self.nodes[node].holds(file, lines)
@@ -345,5 +374,32 @@ mod tests {
 
         assert_eq!(siblings[&Some(0)], vec![(3, 1, 2)]);
         assert_eq!(siblings[&None], vec![(0, 5, 1)]);
+    }
+
+    #[test]
+    fn the_shared_path_is_the_file_or_deepest_folder_holding_all_nodes() {
+        let mut graph = tree();
+        let at = |file: &str| {
+            Some(crate::SourceLocation {
+                file: file.to_string(),
+                line: 1,
+                last_line: 1,
+            })
+        };
+        graph.nodes[2].location = at("shop/api/Orders.cs");
+        graph.nodes[4].location = at("shop/web/Cart.cs");
+        graph.nodes[5].folder = Some("billing".to_string());
+
+        assert_eq!(
+            graph.shared_path(&[2]),
+            Some("shop/api/Orders.cs".to_string())
+        );
+        assert_eq!(graph.shared_path(&[2, 4]), Some("shop".to_string()));
+        assert_eq!(
+            graph.shared_path(&[0]),
+            Some("shop".to_string()),
+            "shop holds only its children"
+        );
+        assert_eq!(graph.shared_path(&[2, 5]), None);
     }
 }
