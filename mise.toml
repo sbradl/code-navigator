@@ -22,3 +22,10 @@ depends = ["format", "architecture", "test"]
 [tasks.install-hooks]
 description = "Use the repo's git hooks (pre-push runs `mise run check`)"
 run = "git config core.hooksPath .githooks"
+
+[tasks.build-windows]
+description = "Build code-navigator.exe for Windows from Linux (needs once: mise x rust@1.99.1 -- rustup target add x86_64-pc-windows-gnu)"
+run = [
+    "mise x rust@1.99.1 zig@0.17.1 github:rust-cross/cargo-zigbuild@0.24.1 -- cargo zigbuild --release -p app --target x86_64-pc-windows-gnu",
+    "cp target/x86_64-pc-windows-gnu/release/app.exe target/x86_64-pc-windows-gnu/release/code-navigator.exe",
+]
