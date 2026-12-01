@@ -30,7 +30,8 @@ pub use git_diff_source::GitDiffSource;
 pub use main_window::{MainWindow, Services};
 pub use process_launcher::ProcessLauncher;
 use use_cases::{
-    Graph, InvalidRepository, RepositorySelector, ScanRepositoryUseCase, SelectRepositoryUseCase,
+    Graph, InvalidRepository, RepositorySelector, ScanReport, ScanRepositoryUseCase,
+    SelectRepositoryUseCase,
 };
 
 /// `None` when the developer canceled the selection.
@@ -59,9 +60,12 @@ fn services_for(path: String) -> Services {
 }
 
 /// The scan result, or the message of a crashed scan.
-pub type ScanResult = Result<Graph, String>;
+/// With how long each step took.
+pub type ScanResult = Result<(Graph, ScanReport), String>;
 
-fn run_in_background(work: impl FnOnce() -> Graph + Send + 'static) -> Receiver<ScanResult> {
+fn run_in_background(
+    work: impl FnOnce() -> (Graph, ScanReport) + Send + 'static,
+) -> Receiver<ScanResult> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         // A send error only means the window is gone.
@@ -80,7 +84,7 @@ fn crash_message(payload: Box<dyn Any + Send>) -> String {
     }
 }
 
-fn scan(path: String) -> Graph {
+fn scan(path: String) -> (Graph, ScanReport) {
     ScanRepositoryUseCase.handle(&FileSystemDirectory::new(path))
 }
 

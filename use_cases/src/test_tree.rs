@@ -1,4 +1,6 @@
 use std::io;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::{Directory, File};
 
@@ -56,21 +58,21 @@ impl Directory for StubDirectory {
         self.name.clone()
     }
 
-    fn directories(&self) -> io::Result<Vec<Box<dyn Directory>>> {
+    fn directories(&self) -> io::Result<Vec<Rc<dyn Directory>>> {
         self.check_readable()?;
         Ok(self
             .directories
             .iter()
-            .map(|directory| Box::new(directory.clone()) as Box<dyn Directory>)
+            .map(|directory| Rc::new(directory.clone()) as Rc<dyn Directory>)
             .collect())
     }
 
-    fn files(&self) -> io::Result<Vec<Box<dyn File>>> {
+    fn files(&self) -> io::Result<Vec<Arc<dyn File>>> {
         self.check_readable()?;
         Ok(self
             .files
             .iter()
-            .map(|file| Box::new(file.clone()) as Box<dyn File>)
+            .map(|file| Arc::new(file.clone()) as Arc<dyn File>)
             .collect())
     }
 }

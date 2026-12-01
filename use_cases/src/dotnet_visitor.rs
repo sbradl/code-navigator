@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::sync::Arc;
 
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
@@ -45,7 +46,7 @@ impl Visitor for DotNetVisitor {
         self.folder_path.pop();
     }
 
-    fn visit_file(&mut self, file: &dyn File) {
+    fn visit_file(&mut self, file: Arc<dyn File>) {
         let file_name = file.name();
         let (name, extension) = split_extension(&file_name);
         let is_project = PROJECT_EXTENSIONS.contains(&extension.as_str());
@@ -107,16 +108,9 @@ impl DotNetVisitor {
             .collect()
     }
 
-    fn add_source_file(&mut self, file: &dyn File) {
-        // shortcut: an unreadable source file is left out; show it as an error node when developers miss files
-        if let Ok(content) = file.content() {
-            let folder = self.folder_path.clone();
-            self.source_files.push(SourceFile {
-                folder,
-                name: file.name(),
-                content,
-            });
-        }
+    fn add_source_file(&mut self, file: Arc<dyn File>) {
+        let folder = self.folder_path.clone();
+        self.source_files.push(SourceFile { folder, file });
     }
 
     /// The solution node of each project path the solutions list; the first solution wins.

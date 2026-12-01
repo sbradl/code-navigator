@@ -1,6 +1,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use use_cases::{Directory, File};
 
@@ -30,19 +32,19 @@ impl Directory for FileSystemDirectory {
         name_of(&self.path)
     }
 
-    fn directories(&self) -> io::Result<Vec<Box<dyn Directory>>> {
+    fn directories(&self) -> io::Result<Vec<Rc<dyn Directory>>> {
         let paths = self.entries_of_kind(fs::FileType::is_dir)?;
         Ok(paths
             .into_iter()
-            .map(|path| Box::new(FileSystemDirectory::new(path)) as Box<dyn Directory>)
+            .map(|path| Rc::new(FileSystemDirectory::new(path)) as Rc<dyn Directory>)
             .collect())
     }
 
-    fn files(&self) -> io::Result<Vec<Box<dyn File>>> {
+    fn files(&self) -> io::Result<Vec<Arc<dyn File>>> {
         let paths = self.entries_of_kind(fs::FileType::is_file)?;
         Ok(paths
             .into_iter()
-            .map(|path| Box::new(FileSystemFile::new(path)) as Box<dyn File>)
+            .map(|path| Arc::new(FileSystemFile::new(path)) as Arc<dyn File>)
             .collect())
     }
 }

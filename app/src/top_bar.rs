@@ -22,6 +22,8 @@ pub struct State<'a> {
     pub commits: &'a [Commit],
     pub restricted: bool,
     pub diff_shown: bool,
+    /// How long each step of the last scan and layout took, shown on hovering the status.
+    pub timings: &'a str,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -63,7 +65,7 @@ impl TopBar {
         ui.horizontal(|ui| {
             actions.extend(self.show_reference_commit(ui, state.commits));
             actions.extend(show_buttons(ui, state));
-            ui.label(status);
+            ui.label(status).on_hover_text(state.timings);
         });
         actions
     }

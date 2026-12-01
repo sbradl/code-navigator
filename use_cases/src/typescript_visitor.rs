@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -43,7 +44,7 @@ impl Visitor for TypeScriptVisitor {
         self.folder_path.pop();
     }
 
-    fn visit_file(&mut self, file: &dyn File) {
+    fn visit_file(&mut self, file: Arc<dyn File>) {
         if Language::is_typescript(&file.name()) {
             return self.add_source_file(file);
         }
@@ -100,16 +101,9 @@ impl TypeScriptVisitor {
         self.packages.push(package);
     }
 
-    fn add_source_file(&mut self, file: &dyn File) {
-        // shortcut: an unreadable source file is left out; show it as an error node when developers miss files
-        if let Ok(content) = file.content() {
-            let folder = self.folder_path.clone();
-            self.source_files.push(SourceFile {
-                folder,
-                name: file.name(),
-                content,
-            });
-        }
+    fn add_source_file(&mut self, file: Arc<dyn File>) {
+        let folder = self.folder_path.clone();
+        self.source_files.push(SourceFile { folder, file });
     }
 
     fn add_references(&mut self, package: &Package, node: usize) {

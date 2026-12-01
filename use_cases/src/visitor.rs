@@ -1,11 +1,12 @@
 use std::io;
+use std::sync::Arc;
 
 use crate::{Directory, File, Graph};
 
 /// Read errors become part of what the visitor finds, so visiting never fails.
 pub trait Visitor {
     fn visit_directory(&mut self, directory: &dyn Directory);
-    fn visit_file(&mut self, file: &dyn File);
+    fn visit_file(&mut self, file: Arc<dyn File>);
     /// The graph of everything visited.
     fn graph(self) -> Graph
     where
@@ -22,7 +23,7 @@ pub(crate) fn visit_contents(
     directory: &dyn Directory,
 ) -> io::Result<()> {
     for file in directory.files()? {
-        visitor.visit_file(file.as_ref());
+        visitor.visit_file(file);
     }
     for subdirectory in directory.directories()? {
         if !is_left_out(&subdirectory.name()) {

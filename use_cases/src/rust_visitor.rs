@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::sync::Arc;
 
 use crate::source_tree::relative;
 use crate::visitor::{follow, is_left_out};
@@ -41,7 +42,7 @@ impl Visitor for RustVisitor {
         }
     }
 
-    fn visit_file(&mut self, file: &dyn File) {
+    fn visit_file(&mut self, file: Arc<dyn File>) {
         match file.content().and_then(|content| parse_manifest(&content)) {
             Ok(manifest) => self.visit_manifest(&manifest),
             Err(error) => self.add_error_node(error),
@@ -133,7 +134,7 @@ impl RustVisitor {
 
     fn visit_contents(&mut self, directory: &dyn Directory) -> io::Result<()> {
         if let Some(manifest) = manifest_of(directory)? {
-            self.visit_file(manifest.as_ref());
+            self.visit_file(manifest);
         }
         self.visit_subdirectories(directory)
     }
@@ -203,7 +204,7 @@ fn matches_member(member: &str, path_in_workspace: &str) -> bool {
         .is_ok_and(|pattern| pattern.matches_with(path_in_workspace, one_level))
 }
 
-fn manifest_of(directory: &dyn Directory) -> io::Result<Option<Box<dyn File>>> {
+fn manifest_of(directory: &dyn Directory) -> io::Result<Option<Arc<dyn File>>> {
     Ok(directory
         .files()?
         .into_iter()

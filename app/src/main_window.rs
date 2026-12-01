@@ -6,7 +6,7 @@ use eframe::egui::{CentralPanel, Panel, Ui, ViewportCommand};
 use use_cases::{
     ChooseEditorUseCase, Commit, CommitHistory, Diff, Editor, EditorSettings, ExportGraphUseCase,
     Graph, ListRecentCommitsUseCase, OpenEditorUseCase, ProgramLauncher, Repository, RingLayout,
-    ShowGraphUseCase,
+    ScanReport, ShowGraphUseCase,
 };
 
 use crate::ScanResult;
@@ -36,6 +36,9 @@ pub struct MainWindow {
     scan: Box<dyn Fn() -> Receiver<ScanResult>>,
     scanning: Option<(Receiver<ScanResult>, Instant)>,
     scan_took: Option<Duration>,
+    /// How long each step of the last scan took.
+    scan_report: ScanReport,
+    layout_took: Duration,
     rescan_wanted: bool,
     changes: ChangeFeed,
     graph: GraphState,
@@ -74,6 +77,8 @@ impl MainWindow {
             scanning: Some(((services.scan)(), Instant::now())),
             scan: services.scan,
             scan_took: None,
+            scan_report: ScanReport::default(),
+            layout_took: Duration::ZERO,
             rescan_wanted: false,
             changes: services.changes,
             graph: GraphState::Scanning,
@@ -141,7 +146,10 @@ impl MainWindow {
         self.scan_took = Some(started.elapsed());
         self.scanning = None;
         match result {
-            Ok(graph) => self.replace_graph(graph),
+            Ok((graph, report)) => {
+                self.scan_report = report;
+                self.replace_graph(graph);
+            }
             Err(message) => self.graph = GraphState::Failed(message),
         }
         if std::mem::take(&mut self.rescan_wanted) {
@@ -190,10 +198,12 @@ impl MainWindow {
     fn show_top_bar(&mut self, ui: &mut Ui) -> Vec<TopBarAction> {
         let path = self.zoom_path();
         let status = self.status();
+        let timings = self.timings();
         let state = crate::top_bar::State {
             selected: self.selected.len(),
             restricted: self.restriction.is_some(),
             diff_shown: self.diff_panel.open,
+            timings: &timings,
             commits: &self.commits,
         };
         Panel::top("top bar")
@@ -211,6 +221,15 @@ impl MainWindow {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// Why the scan or the window is slow.
+    fn timings(&self) -> String {
+        let layout = format!(
+            "Laying out the graph: {:.1} s",
+            self.layout_took.as_secs_f32()
+        );
+        format!("{}\n{layout}", self.scan_report.summary())
     }
 
     fn status(&self) -> String {
@@ -285,9 +304,11 @@ impl MainWindow {
         };
         if std::mem::take(&mut self.outdated) {
             let diff = self.diff.clone().unwrap_or_default();
+            let started = Instant::now();
             let view_model = self
                 .show_graph
                 .handle(graph, &diff, self.restriction.as_deref());
+            self.layout_took = started.elapsed();
             match &mut self.renderer {
                 Some(renderer) => renderer.replace(view_model),
                 None => self.renderer = Some(GraphRenderer::new(view_model)),
@@ -542,7 +563,7 @@ mod tests {
 
     #[test]
     fn shows_the_graph_once_the_scan_arrives() {
-        let (window, _world) = window(|| Some(Ok(shop())));
+        let (window, _world) = window(|| Some(Ok((shop(), ScanReport::default()))));
 
         let harness = harness(window);
 
@@ -573,7 +594,7 @@ mod tests {
 
     #[test]
     fn zoom_to_moves_onto_the_node_and_shows_its_children_and_all_nodes_moves_back() {
-        let (window, _world) = window(|| Some(Ok(shop())));
+        let (window, _world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         let mut harness = harness(window);
         assert!(harness.query_by_label("Cart.cs").is_none());
 
@@ -587,7 +608,7 @@ mod tests {
 
     #[test]
     fn opens_the_editor_at_the_source_location() {
-        let (window, world) = window(|| Some(Ok(shop())));
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         let mut harness = harness(window);
         zoomed_into_shop(&mut harness);
 
@@ -604,7 +625,7 @@ mod tests {
 
     #[test]
     fn a_change_shows_in_the_status_and_in_the_diff_panel_from_the_start() {
-        let (window, world) = window(|| Some(Ok(shop())));
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world.diffs.send(Ok(Diff::parse(CHANGE))).unwrap();
 
         let harness = harness(window);
@@ -621,7 +642,7 @@ mod tests {
 
     #[test]
     fn the_diff_panel_narrows_to_the_chosen_file_or_folder() {
-        let (window, world) = window(|| Some(Ok(shop())));
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world.diffs.send(Ok(Diff::parse(TWO_CHANGES))).unwrap();
         let mut harness = harness(window);
         assert!(harness.query_by_label("+b").is_some());
@@ -639,7 +660,7 @@ mod tests {
 
     #[test]
     fn export_graph_saves_the_graph_as_json() {
-        let (window, world) = window(|| Some(Ok(shop())));
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         let mut harness = harness(window);
 
         harness.get_by_label("Export graph...").click();
@@ -652,7 +673,7 @@ mod tests {
 
     #[test]
     fn show_only_this_and_changes_hides_the_other_nodes_until_show_all_nodes() {
-        let (window, _world) = window(|| Some(Ok(shop())));
+        let (window, _world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         let mut harness = harness(window);
 
         harness.get_by_label("shop").click_secondary();
@@ -672,7 +693,7 @@ mod tests {
 
     #[test]
     fn a_new_diff_after_the_first_scans_the_repository_again() {
-        let (window, world) = window(|| Some(Ok(shop())));
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world.diffs.send(Ok(Diff::default())).unwrap();
         let mut harness = harness(window);
         assert_eq!(world.scans.get(), 1);
@@ -685,7 +706,7 @@ mod tests {
 
     #[test]
     fn choosing_last_push_compares_with_it() {
-        let (window, world) = window(|| Some(Ok(shop())));
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         let mut harness = harness(window);
 
         harness
@@ -700,7 +721,7 @@ mod tests {
 
     #[test]
     fn a_saved_editor_is_remembered() {
-        let (window, world) = window(|| Some(Ok(shop())));
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         let mut harness = harness(window);
 
         harness.get_by_label("Editor...").click();
@@ -723,7 +744,7 @@ mod tests {
 
     #[test]
     fn a_commit_of_the_last_week_picked_by_filter_becomes_the_reference_commit() {
-        let (window, world) = window(|| Some(Ok(shop())));
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world.diffs.send(Ok(Diff::default())).unwrap();
         let mut harness = harness(window);
         harness
@@ -757,7 +778,7 @@ mod tests {
 
     #[test]
     fn show_diff_of_a_node_chooses_its_file_in_the_dropdown() {
-        let (window, world) = window(|| Some(Ok(shop())));
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world.diffs.send(Ok(Diff::parse(TWO_CHANGES))).unwrap();
         let mut harness = harness(window);
         harness.get_by_label("shop").click_secondary();

@@ -1,16 +1,25 @@
 use std::collections::HashMap;
 use std::thread;
 
-use crate::SourceLocation;
+use std::sync::Arc;
+
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::{Declaration, Language};
+use crate::{File, SourceLocation};
 
 /// A source file found while walking the repository.
 pub(crate) struct SourceFile {
     /// From the repository's folder down, starting with its name.
     pub folder: Vec<String>,
-    pub name: String,
-    pub content: String,
+    pub file: Arc<dyn File>,
+}
+
+/// A source file as read: an unreadable one is left out.
+// shortcut: show an unreadable source file as an error node when developers miss files
+struct ReadFile {
+    folder: Vec<String>,
+    name: String,
+    content: String,
 }
 
 /// A node whose code sits in a folder, like a project or a package.
@@ -41,14 +50,14 @@ pub(crate) fn add_source_trees(
         .into_iter()
         .filter_map(|file| Some((closest_owner(owners, &file.folder)?, file)))
         .collect();
-    for (owner, (file, declarations)) in parsed(owned) {
+    for (owner, file, declarations) in parsed(owned) {
         tree.add_file(owners, owner, file, declarations);
     }
     tree.resolve(owners);
 }
 
-/// Parsing takes most of a scan, so every processor core parses its share of the files.
-fn parsed<T: Send>(files: Vec<(T, SourceFile)>) -> Vec<(T, (SourceFile, Vec<Declaration>))> {
+/// Reading and parsing take most of a scan, so every processor core reads and parses its share of the files.
+fn parsed(files: Vec<(usize, SourceFile)>) -> Vec<(usize, ReadFile, Vec<Declaration>)> {
     let cores = thread::available_parallelism().map_or(1, |cores| cores.get());
     let share = files.len().div_ceil(cores).max(1);
     let (mut shares, mut files) = (Vec::new(), files);
@@ -68,12 +77,17 @@ fn parsed<T: Send>(files: Vec<(T, SourceFile)>) -> Vec<(T, (SourceFile, Vec<Decl
     })
 }
 
-fn parse_share<T>(files: Vec<(T, SourceFile)>) -> Vec<(T, (SourceFile, Vec<Declaration>))> {
+fn parse_share(files: Vec<(usize, SourceFile)>) -> Vec<(usize, ReadFile, Vec<Declaration>)> {
     files
         .into_iter()
-        .map(|(tag, file)| {
-            let declarations = declarations_in(&file);
-            (tag, (file, declarations))
+        .filter_map(|(owner, file)| {
+            let read = ReadFile {
+                name: file.file.name(),
+                content: file.file.content().ok()?,
+                folder: file.folder,
+            };
+            let declarations = declarations_in(&read);
+            Some((owner, read, declarations))
         })
         .collect()
 }
@@ -81,7 +95,7 @@ fn parse_share<T>(files: Vec<(T, SourceFile)>) -> Vec<(T, (SourceFile, Vec<Decla
 /// Larger files are generated or minified, like a bundled library: they show, but are not read.
 const LARGEST_PARSED_FILE: usize = 1024 * 1024;
 
-fn declarations_in(file: &SourceFile) -> Vec<Declaration> {
+fn declarations_in(file: &ReadFile) -> Vec<Declaration> {
     if file.content.len() > LARGEST_PARSED_FILE {
         return Vec::new();
     }
@@ -129,7 +143,7 @@ impl SourceTree<'_> {
         &mut self,
         owners: &[Owner],
         owner: usize,
-        file: SourceFile,
+        file: ReadFile,
         declarations: Vec<Declaration>,
     ) {
         let parent = self.folder_node(&owners[owner], &file.folder);

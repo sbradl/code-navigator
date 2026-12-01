@@ -1,3 +1,4 @@
+mod cached_directory;
 mod choose_editor;
 mod commit;
 mod connected_order;
@@ -50,7 +51,7 @@ pub use repository::{InvalidRepository, Repository};
 pub use repository_selector::RepositorySelector;
 pub use ring_layout::RingLayout;
 pub use rust_visitor::RustVisitor;
-pub use scan_repository::ScanRepositoryUseCase;
+pub use scan_repository::{ScanReport, ScanRepositoryUseCase};
 pub use select_repository::SelectRepositoryUseCase;
 pub use show_graph::ShowGraphUseCase;
 pub use typescript_visitor::TypeScriptVisitor;
