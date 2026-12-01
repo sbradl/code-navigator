@@ -7,9 +7,8 @@ const NORMAL_COLOR: [u8; 3] = [40, 90, 60];
 const CHANGED_COLOR: [u8; 3] = [200, 120, 20];
 const ERROR_COLOR: [u8; 3] = [200, 40, 40];
 
-/// The children of the zoomed node, or the top-level nodes, with the
-/// dependencies between them; changed nodes highlighted, and nodes with many
-/// incoming dependencies drawn larger.
+/// The whole graph laid out, children inside their parent, changed nodes
+/// highlighted; top-level nodes with many incoming dependencies are larger.
 pub struct ShowGraphUseCase {
     layout: Rc<dyn GraphLayout>,
 }
@@ -19,36 +18,49 @@ impl ShowGraphUseCase {
         Self { layout }
     }
 
-    pub fn handle(&self, graph: &Graph, zoom: Option<usize>, diff: &Diff) -> GraphViewModel {
-        let shown = graph.children_of(zoom);
-        let dependencies = graph.dependencies_between(&shown);
+    pub fn handle(&self, graph: &Graph, diff: &Diff) -> GraphViewModel {
         let changed = graph.changed(diff);
-        let mut nodes: Vec<NodeViewModel> = shown
+        let mut nodes: Vec<NodeViewModel> = graph
+            .nodes
             .iter()
-            .map(|id| node_view_model(&graph.nodes[*id], changed[*id]))
+            .map(|node| node_view_model(node, changed[node.id]))
             .collect();
-        for (_, to, count) in &dependencies {
-            nodes[*to].incoming += count;
+        let top_level = graph.children_of(None);
+        let radii = top_level_radii(graph, &top_level);
+        for ((node, radius), (x, y)) in top_level.iter().zip(&radii).zip(self.layout.place(&radii))
+        {
+            (nodes[*node].x, nodes[*node].y, nodes[*node].radius) = (x, y, *radius);
+            self.place_children(&mut nodes, *node);
         }
-        self.place(&mut nodes);
-        GraphViewModel {
-            nodes,
-            dependencies: dependencies
-                .into_iter()
-                .map(dependency_view_model)
-                .collect(),
-        }
+        GraphViewModel { nodes, top_level }
     }
 
-    fn place(&self, nodes: &mut [NodeViewModel]) {
-        for node in nodes.iter_mut() {
-            node.radius = radius_for(node.incoming);
-        }
-        let radii: Vec<f32> = nodes.iter().map(|node| node.radius).collect();
-        for (node, (x, y)) in nodes.iter_mut().zip(self.layout.place(&radii)) {
-            (node.x, node.y) = (x, y);
+    /// The lines between the shown nodes, counting every dependency beneath them.
+    pub fn dependencies(&self, graph: &Graph, shown: &[usize]) -> Vec<DependencyViewModel> {
+        graph
+            .dependencies_between(shown)
+            .into_iter()
+            .map(|(from, to, count)| dependency_view_model(shown[from], shown[to], count))
+            .collect()
+    }
+
+    fn place_children(&self, nodes: &mut [NodeViewModel], parent: usize) {
+        let (x, y, radius) = (nodes[parent].x, nodes[parent].y, nodes[parent].radius);
+        let children = nodes[parent].children.clone();
+        let (child_radius, offsets) = self.layout.place_inside(children.len(), radius);
+        for (child, (dx, dy)) in children.into_iter().zip(offsets) {
+            (nodes[child].x, nodes[child].y, nodes[child].radius) = (x + dx, y + dy, child_radius);
+            self.place_children(nodes, child);
         }
     }
+}
+
+fn top_level_radii(graph: &Graph, top_level: &[usize]) -> Vec<f32> {
+    let mut incoming = vec![0; top_level.len()];
+    for (_, to, count) in graph.dependencies_between(top_level) {
+        incoming[to] += count;
+    }
+    incoming.into_iter().map(radius_for).collect()
 }
 
 fn node_view_model(node: &Node, changed: bool) -> NodeViewModel {
@@ -61,7 +73,7 @@ fn node_view_model(node: &Node, changed: bool) -> NodeViewModel {
             .map(|location| format!("{}:{}", location.file, location.line)),
         color: color_of(node, changed),
         error: node.error.clone(),
-        has_children: !node.children.is_empty(),
+        children: node.children.clone(),
         changed,
         ..NodeViewModel::default()
     }
@@ -81,7 +93,7 @@ fn radius_for(incoming: usize) -> f32 {
 }
 
 /// Many dependencies between two nodes make one thick line.
-fn dependency_view_model((from, to, count): (usize, usize, usize)) -> DependencyViewModel {
+fn dependency_view_model(from: usize, to: usize, count: usize) -> DependencyViewModel {
     DependencyViewModel {
         from,
         to,
@@ -104,7 +116,7 @@ mod tests {
         let mut graph = Graph {
             nodes: vec![node(0, "shop"), node(1, "billing"), node(2, "Cart.cs")],
         };
-        graph.nodes[0].dependencies.push(Dependency {
+        graph.nodes[2].dependencies.push(Dependency {
             target: 1,
             count: 3,
         });
@@ -118,41 +130,42 @@ mod tests {
         graph
     }
 
-    fn shown(zoom: Option<usize>, diff: &Diff) -> GraphViewModel {
-        ShowGraphUseCase::new(Rc::new(RingLayout)).handle(&graph(), zoom, diff)
+    fn use_case() -> ShowGraphUseCase {
+        ShowGraphUseCase::new(Rc::new(RingLayout))
     }
 
     #[test]
-    fn shows_the_top_level_nodes_and_a_thick_line_for_many_dependencies() {
-        let view_model = shown(None, &Diff::default());
+    fn children_sit_inside_their_parent_with_their_source_location() {
+        let view_model = use_case().handle(&graph(), &Diff::default());
+        let (shop, cart) = (&view_model.nodes[0], &view_model.nodes[2]);
 
-        assert_eq!(
-            view_model
-                .nodes
-                .iter()
-                .map(|node| node.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["shop", "billing"]
-        );
-        assert_eq!(view_model.dependencies[0].count, 3);
-        assert!(view_model.dependencies[0].width > 3.0);
-        assert!(view_model.nodes[0].has_children);
+        assert_eq!(view_model.top_level, vec![0, 1]);
+        assert!((cart.x - shop.x).hypot(cart.y - shop.y) + cart.radius <= shop.radius);
+        assert_eq!(cart.detail.as_deref(), Some("shop/Cart.cs:1"));
     }
 
     #[test]
-    fn a_node_with_incoming_dependencies_is_larger() {
-        let nodes = shown(None, &Diff::default()).nodes;
+    fn a_top_level_node_with_incoming_dependencies_is_larger() {
+        let nodes = use_case().handle(&graph(), &Diff::default()).nodes;
 
-        assert_eq!(nodes[1].incoming, 3);
         assert!(nodes[1].radius > nodes[0].radius);
     }
 
     #[test]
-    fn zooming_in_shows_the_children_with_their_source_location() {
-        let nodes = shown(Some(0), &Diff::default()).nodes;
+    fn lines_join_the_shown_nodes_by_id_and_grow_thick_with_their_count() {
+        let shown_open = use_case().dependencies(&graph(), &[2, 1]);
+        let shown_closed = use_case().dependencies(&graph(), &[0, 1]);
 
-        assert_eq!(nodes[0].name, "Cart.cs");
-        assert_eq!(nodes[0].detail.as_deref(), Some("shop/Cart.cs:1"));
+        assert_eq!(shown_open[0].from, 2);
+        assert_eq!(
+            (
+                shown_closed[0].from,
+                shown_closed[0].to,
+                shown_closed[0].count
+            ),
+            (0, 1, 3)
+        );
+        assert!(shown_closed[0].width > 3.0);
     }
 
     #[test]
@@ -161,9 +174,9 @@ mod tests {
             "diff --git a/shop/Cart.cs b/shop/Cart.cs\n+++ b/shop/Cart.cs\n@@ -2 +2 @@\n-a\n+b\n",
         );
 
-        let nodes = shown(None, &diff).nodes;
+        let nodes = use_case().handle(&graph(), &diff).nodes;
 
-        assert!(nodes[0].changed);
+        assert!(nodes[0].changed && nodes[2].changed);
         assert_eq!(nodes[0].color, CHANGED_COLOR);
         assert!(!nodes[1].changed);
     }

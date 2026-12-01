@@ -22,8 +22,8 @@
     },
     {
       "id": "zoom",
-      "en": "Double-click a node, or right-click and choose \"Zoom in\", to see its children: from a solution or workspace down to projects or packages, folders, files, classes and methods, with file and line. The path at the top leads back out. Works for .NET (C#, managed and native C++) and TypeScript/JavaScript.",
-      "de": "Ein Doppelklick auf einen Knoten, oder Rechtsklick und \"Zoom in\", zeigt seine Kinder: von Solution oder Workspace über Projekte oder Pakete, Ordner und Dateien bis zu Klassen und Methoden, mit Datei und Zeile. Der Pfad oben führt wieder hinaus. Gilt für .NET (C#, Managed und natives C++) und TypeScript/JavaScript."
+      "en": "Zoom seamlessly with the mouse wheel or a pinch, and drag to pan: once a node is large enough it fades open and shows its children inside it, from a solution or workspace down to projects or packages, folders, files, classes and methods with file and line. Lines always join what you see. The path at the top shows where you are; click it, or right-click a node and choose \"Zoom to\", to glide there. Works for .NET (C#, managed and native C++) and TypeScript/JavaScript.",
+      "de": "Nahtloser Zoom mit Mausrad oder Pinch-Geste, Ziehen verschiebt die Ansicht: Sobald ein Knoten groß genug ist, blendet er auf und zeigt seine Kinder in sich, von Solution oder Workspace über Projekte oder Pakete, Ordner und Dateien bis zu Klassen und Methoden mit Datei und Zeile. Die Linien verbinden immer das, was zu sehen ist. Der Pfad oben zeigt, wo man ist; ein Klick darauf, oder Rechtsklick auf einen Knoten und \"Zoom to\", gleitet dorthin. Gilt für .NET (C#, Managed und natives C++) und TypeScript/JavaScript."
     },
     {
       "id": "open-editor",

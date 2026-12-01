@@ -1,7 +1,12 @@
 use crate::GraphLayout;
 
 const GAP_BETWEEN_NEIGHBORS: f32 = 25.0;
+/// Children keep the rest of their parent's radius free, at its edge, for the parent's name.
+const INNER_SHARE: f32 = 0.78;
+/// Up to this many children share one ring; more fill the circle in a spiral.
+const RING_LIMIT: usize = 8;
 
+/// Top-level nodes on a ring; children inside their parent, on a ring or in a sunflower spiral.
 pub struct RingLayout;
 
 impl GraphLayout for RingLayout {
@@ -11,6 +16,47 @@ impl GraphLayout for RingLayout {
             .map(|index| position(index, radii.len(), largest))
             .collect()
     }
+
+    fn place_inside(&self, count: usize, radius: f32) -> (f32, Vec<(f32, f32)>) {
+        let inner = radius * INNER_SHARE;
+        match count {
+            0 => (0.0, Vec::new()),
+            1 => (inner * 0.7, vec![(0.0, 0.0)]),
+            count if count <= RING_LIMIT => inner_ring(count, inner),
+            count => sunflower(count, inner),
+        }
+    }
+}
+
+/// Neighbors almost touch, and the ring touches the edge.
+fn inner_ring(count: usize, inner: f32) -> (f32, Vec<(f32, f32)>) {
+    let sine = (std::f32::consts::PI / count as f32).sin();
+    let touching = inner * sine / (1.0 + sine);
+    let ring = inner - touching;
+    let centers = (0..count)
+        .map(|index| on_circle(index, count, ring))
+        .collect();
+    (touching * 0.85, centers)
+}
+
+/// Evenly spread over the disc; the factor keeps a gap of a tenth of a radius between neighbors.
+fn sunflower(count: usize, inner: f32) -> (f32, Vec<(f32, f32)>) {
+    let golden_angle = std::f32::consts::PI * (3.0 - 5f32.sqrt());
+    let radius = 0.68 * inner / ((count as f32).sqrt() + 1.0);
+    let reach = inner - radius;
+    let centers = (0..count)
+        .map(|index| {
+            let distance = reach * ((index as f32 + 0.5) / count as f32).sqrt();
+            let angle = index as f32 * golden_angle;
+            (distance * angle.cos(), distance * angle.sin())
+        })
+        .collect();
+    (radius, centers)
+}
+
+fn on_circle(index: usize, count: usize, radius: f32) -> (f32, f32) {
+    let angle = std::f32::consts::TAU * index as f32 / count as f32;
+    (radius * angle.cos(), radius * angle.sin())
 }
 
 /// A single node sits at the center; more nodes share a ring, clockwise from the right.
@@ -18,9 +64,7 @@ fn position(index: usize, count: usize, largest_radius: f32) -> (f32, f32) {
     if count == 1 {
         return (0.0, 0.0);
     }
-    let angle = std::f32::consts::TAU * index as f32 / count as f32;
-    let radius = ring_radius(count, largest_radius);
-    (radius * angle.cos(), radius * angle.sin())
+    on_circle(index, count, ring_radius(count, largest_radius))
 }
 
 /// Neighbors sit one chord apart: two of the largest radii plus the gap.
@@ -62,6 +106,29 @@ mod tests {
 
         for (x, y) in places {
             assert_near((x.hypot(y), 0.0), (125.0, 0.0));
+        }
+    }
+
+    fn assert_inside_without_overlap(count: usize) {
+        let (radius, centers) = RingLayout.place_inside(count, 100.0);
+        for (index, a) in centers.iter().enumerate() {
+            assert!(
+                a.0.hypot(a.1) + radius <= 100.0 * INNER_SHARE + 1e-3,
+                "{count}: outside"
+            );
+            for b in &centers[index + 1..] {
+                assert!(
+                    (a.0 - b.0).hypot(a.1 - b.1) >= 2.0 * radius,
+                    "{count}: overlap"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn children_fit_inside_their_parent_without_overlap() {
+        for count in [1, 2, 3, 8, 9, 50, 400] {
+            assert_inside_without_overlap(count);
         }
     }
 }

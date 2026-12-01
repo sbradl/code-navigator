@@ -36,9 +36,10 @@ pub struct MainWindow {
     graph: GraphState,
     diff: Option<Diff>,
     diff_error: Option<String>,
-    zoom: Option<usize>,
     selected: Vec<usize>,
     renderer: Option<GraphRenderer>,
+    /// The graph or diff changed since the renderer last got a view model.
+    outdated: bool,
     show_graph: ShowGraphUseCase,
     open_editor: OpenEditorUseCase,
     choose_editor: ChooseEditorUseCase,
@@ -67,9 +68,9 @@ impl MainWindow {
             graph: GraphState::Scanning,
             diff: None,
             diff_error: None,
-            zoom: None,
             selected: Vec::new(),
             renderer: None,
+            outdated: true,
             show_graph: ShowGraphUseCase::new(Rc::new(RingLayout)),
             open_editor: OpenEditorUseCase::new(services.launcher),
             editor: choose_editor.current(),
@@ -133,11 +134,10 @@ impl MainWindow {
         }
     }
 
-    /// Keeps zoom and selection on the nodes of the same names.
+    /// Keeps the selection on the nodes of the same names.
     fn replace_graph(&mut self, graph: Graph) {
         if let GraphState::Done(old) = &self.graph {
             let find = |node: usize| graph.node_named(&old.names_to(node));
-            self.zoom = self.zoom.and_then(find);
             self.selected = self
                 .selected
                 .iter()
@@ -145,7 +145,7 @@ impl MainWindow {
                 .collect();
         }
         self.graph = GraphState::Done(graph);
-        self.renderer = None;
+        self.outdated = true;
     }
 
     /// A new diff means code changed: the nodes may have changed too.
@@ -160,7 +160,7 @@ impl MainWindow {
                 }
                 Err(error) => self.diff_error = Some(error),
             }
-            self.renderer = None;
+            self.outdated = true;
         }
     }
 
@@ -180,12 +180,13 @@ impl MainWindow {
             .inner
     }
 
+    /// Where the middle of the view is.
     fn zoom_path(&self) -> Vec<(usize, String)> {
-        match (&self.graph, self.zoom) {
-            (GraphState::Done(graph), Some(zoom)) => graph
-                .path_to(zoom)
-                .into_iter()
-                .map(|node| (node, graph.nodes[node].name.clone()))
+        match (&self.graph, &self.renderer) {
+            (GraphState::Done(graph), Some(renderer)) => renderer
+                .location()
+                .iter()
+                .map(|node| (*node, graph.nodes[*node].name.clone()))
                 .collect(),
             _ => Vec::new(),
         }
@@ -242,11 +243,21 @@ impl MainWindow {
             show_scan_state(ui, &self.graph);
             return Vec::new();
         };
-        let diff = self.diff.clone().unwrap_or_default();
-        let renderer = self.renderer.get_or_insert_with(|| {
-            GraphRenderer::new(self.show_graph.handle(graph, self.zoom, &diff))
-        });
-        renderer.show(ui, &self.selected)
+        if std::mem::take(&mut self.outdated) {
+            let view_model = self
+                .show_graph
+                .handle(graph, &self.diff.clone().unwrap_or_default());
+            match &mut self.renderer {
+                Some(renderer) => renderer.replace(view_model),
+                None => self.renderer = Some(GraphRenderer::new(view_model)),
+            }
+        }
+        let show_graph = &self.show_graph;
+        let dependencies = |shown: &[usize]| show_graph.dependencies(graph, shown);
+        match &mut self.renderer {
+            Some(renderer) => renderer.show(ui, &self.selected, &dependencies),
+            None => Vec::new(),
+        }
     }
 
     fn handle_graph(&mut self, action: GraphAction) {
@@ -257,16 +268,16 @@ impl MainWindow {
             } => self.selected = vec![node],
             GraphAction::Select { node, adding: true } => toggle(&mut self.selected, node),
             GraphAction::ClearSelection => self.selected.clear(),
-            GraphAction::ZoomIn(node) => self.zoom_to(Some(node)),
+            GraphAction::ZoomTo(node) => self.zoom_to(Some(node)),
             GraphAction::OpenEditor(node) => self.open_editor_at(node),
             GraphAction::ShowDiff(node) => self.show_diff_of(vec![node]),
         }
     }
 
     fn zoom_to(&mut self, node: Option<usize>) {
-        self.zoom = node;
-        self.selected.clear();
-        self.renderer = None;
+        if let Some(renderer) = &mut self.renderer {
+            renderer.zoom_to(node);
+        }
     }
 
     fn open_editor_at(&mut self, node: usize) {
@@ -454,22 +465,23 @@ mod tests {
     fn zoomed_into_shop(harness: &mut Harness<'static, MainWindow>) {
         harness.get_by_label("shop").click_secondary();
         harness.run_steps(2);
-        harness.get_by_label("Zoom in").click();
-        harness.run_steps(2);
+        harness.get_by_label("Zoom to").click();
+        // the view moves there over several frames
+        harness.run_steps(60);
     }
 
     #[test]
-    fn zooming_in_shows_the_children_and_all_nodes_zooms_back_out() {
+    fn zoom_to_moves_onto_the_node_and_shows_its_children_and_all_nodes_moves_back() {
         let (window, _world) = window(|| Some(Ok(shop())));
         let mut harness = harness(window);
+        assert!(harness.query_by_label("Cart.cs").is_none());
 
         zoomed_into_shop(&mut harness);
         assert!(harness.query_by_label("Cart.cs").is_some());
-        assert!(harness.query_by_label("billing").is_none());
 
         harness.get_by_label("All nodes").click();
-        harness.run_steps(2);
-        assert!(harness.query_by_label("billing").is_some());
+        harness.run_steps(60);
+        assert!(harness.query_by_label("Cart.cs").is_none());
     }
 
     #[test]

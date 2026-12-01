@@ -3,7 +3,7 @@ use use_cases::ReferenceCommit;
 
 #[derive(Debug, PartialEq)]
 pub enum TopBarAction {
-    /// Zoom out to the node, or to the top level.
+    /// Move the view onto the node, or onto the whole graph.
     ZoomTo(Option<usize>),
     Compare(ReferenceCommit),
     ShowDiff,
@@ -33,7 +33,7 @@ impl Default for TopBar {
 }
 
 impl TopBar {
-    /// `path` names the zoomed nodes from the top level down.
+    /// `path` names the nodes around the middle of the view, from the top level down.
     pub fn show(
         &mut self,
         ui: &mut Ui,

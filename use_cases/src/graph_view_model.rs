@@ -1,12 +1,13 @@
+/// Every node of the graph, laid out: children sit inside their parent.
 #[derive(Debug, Default, PartialEq)]
 pub struct GraphViewModel {
+    /// Indexed by node id.
     pub nodes: Vec<NodeViewModel>,
-    pub dependencies: Vec<DependencyViewModel>,
+    pub top_level: Vec<usize>,
 }
 
 #[derive(Debug, Default, PartialEq)]
 pub struct NodeViewModel {
-    /// The node in the graph, to zoom into or select it.
     pub id: usize,
     pub name: String,
     /// The source location, like `src/Cart.cs:12`.
@@ -17,13 +18,11 @@ pub struct NodeViewModel {
     /// red, green, blue
     pub color: [u8; 3],
     pub error: Option<String>,
-    pub has_children: bool,
+    pub children: Vec<usize>,
     pub changed: bool,
-    /// How many dependencies point to the node.
-    pub incoming: usize,
 }
 
-/// A line from one shown node to another, as indexes into the nodes.
+/// A line from one shown node to another, by node id.
 #[derive(Debug, PartialEq)]
 pub struct DependencyViewModel {
     pub from: usize,

@@ -7,90 +7,284 @@ use use_cases::{DependencyViewModel, GraphViewModel, NodeViewModel};
 const LINE_COLOR: Color32 = Color32::from_gray(140);
 const SELECTION_COLOR: Color32 = Color32::from_rgb(240, 220, 80);
 const ARROW_LENGTH: f32 = 10.0;
+/// On screen, a node opens to show its children between these radii, fading from filled to outlined.
+const OPEN_START: f32 = 180.0;
+const OPEN_END: f32 = 260.0;
+/// Smaller nodes show no name.
+const NAME_MIN_RADIUS: f32 = 14.0;
+/// How far one wheel notch (in points) zooms.
+const WHEEL_ZOOM: f32 = 0.0015;
 
 /// What the developer did with the graph.
 #[derive(Debug, PartialEq)]
 pub enum GraphAction {
     Select { node: usize, adding: bool },
     ClearSelection,
-    ZoomIn(usize),
+    ZoomTo(usize),
     OpenEditor(usize),
     ShowDiff(usize),
 }
 
+/// Shows the whole graph with seamless zoom: the mouse wheel zooms around the
+/// pointer, dragging pans, and a node shows its children once it is large enough.
 pub struct GraphRenderer {
     view_model: GraphViewModel,
+    camera: Option<Camera>,
+    target: Option<Camera>,
+    lines: (Vec<usize>, Vec<DependencyViewModel>),
+    /// The open nodes around the middle of the view, from the top level down.
+    location: Vec<usize>,
+    view_size: Vec2,
+}
+
+/// `scale` screen points per graph unit; `center` is the graph point in the middle of the view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Camera {
+    center: Pos2,
+    scale: f32,
+}
+
+/// The nodes of one frame: open ones show their children, shown ones are drawn filled.
+#[derive(Default)]
+struct Frame {
+    open: Vec<(usize, f32)>,
+    shown: Vec<usize>,
 }
 
 impl GraphRenderer {
     pub fn new(view_model: GraphViewModel) -> Self {
-        Self { view_model }
+        Self {
+            view_model,
+            camera: None,
+            target: None,
+            lines: (Vec::new(), Vec::new()),
+            location: Vec::new(),
+            view_size: Vec2::splat(600.0),
+        }
     }
 
-    pub fn show(&self, ui: &mut Ui, selected: &[usize]) -> Vec<GraphAction> {
-        let mut actions = Vec::new();
-        if self.view_model.nodes.is_empty() {
+    /// Keeps the view where it is.
+    pub fn replace(&mut self, view_model: GraphViewModel) {
+        self.view_model = view_model;
+        self.lines = (Vec::new(), Vec::new());
+    }
+
+    pub fn location(&self) -> &[usize] {
+        &self.location
+    }
+
+    /// Moves the view smoothly onto `node`, or onto the whole graph.
+    pub fn zoom_to(&mut self, node: Option<usize>) {
+        self.target = Some(self.camera_on(node));
+    }
+
+    /// `dependencies` gives the lines between the nodes shown.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        selected: &[usize],
+        dependencies: &dyn Fn(&[usize]) -> Vec<DependencyViewModel>,
+    ) -> Vec<GraphAction> {
+        if self.view_model.top_level.is_empty() {
             ui.label("No nodes found");
-        } else {
-            self.show_graph(ui, selected, &mut actions);
+            return Vec::new();
+        }
+        let (area, background) =
+            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.view_size = area.size();
+        self.move_camera(ui, area, &background);
+        let camera = self.camera.unwrap_or_else(|| self.camera_on(None));
+        let frame = self.frame(camera, area);
+        self.update_lines(&frame.shown, dependencies);
+        self.location = self.location_at(&frame, camera, area);
+        let mut actions = self.draw(ui, &frame, camera, area, selected);
+        if background.clicked() {
+            actions.push(GraphAction::ClearSelection);
         }
         actions
     }
 
-    fn show_graph(&self, ui: &mut Ui, selected: &[usize], actions: &mut Vec<GraphAction>) {
-        let (area, background) = ui.allocate_exact_size(ui.available_size(), Sense::click());
-        if background.clicked() {
-            actions.push(GraphAction::ClearSelection);
+    fn move_camera(&mut self, ui: &Ui, area: Rect, background: &Response) {
+        let mut camera = self.camera.unwrap_or_else(|| self.camera_on(None));
+        let (wheel, pinch) = ui.input(|input| (input.smooth_scroll_delta.y, input.zoom_delta()));
+        let factor = pinch * (wheel * WHEEL_ZOOM).exp();
+        if background.contains_pointer() && factor != 1.0 {
+            let pointer = ui
+                .input(|input| input.pointer.hover_pos())
+                .unwrap_or(area.center());
+            camera = camera.zoomed(factor, pointer, area);
+            self.target = None;
         }
-        let fit = Fit::new(self.bounds(), area);
-        for dependency in &self.view_model.dependencies {
-            self.show_dependency(ui, dependency, &fit);
+        if background.dragged() {
+            camera.center -= background.drag_delta() / camera.scale;
+            self.target = None;
         }
-        for node in &self.view_model.nodes {
-            let response = show_node(ui, node, &fit, selected.contains(&node.id));
-            actions.extend(node_actions(&response, node));
+        if let Some(target) = self.target {
+            camera = camera.toward(target);
+            self.target = (camera != target).then_some(target);
+            ui.ctx().request_repaint();
+        }
+        self.camera = Some(camera);
+    }
+
+    /// The camera showing `node`, or the whole graph, with a small margin.
+    fn camera_on(&self, node: Option<usize>) -> Camera {
+        let bounds = match node {
+            Some(node) => circle(&self.view_model.nodes[node]),
+            None => self.bounds(),
+        };
+        let size = self.view_size;
+        Camera {
+            center: bounds.center(),
+            scale: (size.x / bounds.width()).min(size.y / bounds.height()) * 0.95,
         }
     }
 
-    /// The bounding box of all circles, in graph units.
     fn bounds(&self) -> Rect {
         self.view_model
-            .nodes
+            .top_level
             .iter()
-            .map(circle_bounds)
+            .map(|node| circle(&self.view_model.nodes[*node]))
             .fold(Rect::NOTHING, |bounds, circle| bounds.union(circle))
     }
 
-    /// A line from circle edge to circle edge with an arrow at the node depended on;
+    fn frame(&self, camera: Camera, area: Rect) -> Frame {
+        let mut frame = Frame::default();
+        for node in &self.view_model.top_level {
+            self.visit(*node, camera, area, &mut frame);
+        }
+        frame
+    }
+
+    /// Nodes outside the view still count for the lines, but are not opened.
+    fn visit(&self, node: usize, camera: Camera, area: Rect, frame: &mut Frame) {
+        let view_model = &self.view_model.nodes[node];
+        let radius = view_model.radius * camera.scale;
+        let visible = area
+            .expand(radius)
+            .contains(camera.to_screen(pos2(view_model.x, view_model.y), area));
+        if !visible || view_model.children.is_empty() || radius < OPEN_START {
+            frame.shown.push(node);
+            return;
+        }
+        frame.open.push((
+            node,
+            ((radius - OPEN_START) / (OPEN_END - OPEN_START)).clamp(0.0, 1.0),
+        ));
+        for child in &view_model.children {
+            self.visit(*child, camera, area, frame);
+        }
+    }
+
+    fn update_lines(
+        &mut self,
+        shown: &[usize],
+        dependencies: &dyn Fn(&[usize]) -> Vec<DependencyViewModel>,
+    ) {
+        if self.lines.0 != shown {
+            self.lines = (shown.to_vec(), dependencies(shown));
+        }
+    }
+
+    /// The deepest open node holding the middle of the view, and those above it.
+    fn location_at(&self, frame: &Frame, camera: Camera, area: Rect) -> Vec<usize> {
+        frame
+            .open
+            .iter()
+            .map(|(node, _)| *node)
+            .filter(|node| {
+                let view_model = &self.view_model.nodes[*node];
+                let center = camera.to_screen(pos2(view_model.x, view_model.y), area);
+                center.distance(area.center()) <= view_model.radius * camera.scale
+            })
+            .collect()
+    }
+
+    fn draw(
+        &self,
+        ui: &mut Ui,
+        frame: &Frame,
+        camera: Camera,
+        area: Rect,
+        selected: &[usize],
+    ) -> Vec<GraphAction> {
+        let painter = ui.painter_at(area);
+        let mut actions = Vec::new();
+        for (node, openness) in &frame.open {
+            let view_model = &self.view_model.nodes[*node];
+            let response = draw_open_node(
+                ui,
+                view_model,
+                camera,
+                area,
+                *openness,
+                selected.contains(node),
+            );
+            actions.extend(node_actions(&response, view_model));
+        }
+        for line in &self.lines.1 {
+            self.draw_line(&painter, line, camera, area);
+        }
+        for node in &frame.shown {
+            let view_model = &self.view_model.nodes[*node];
+            if let Some(response) = draw_node(
+                ui,
+                view_model,
+                camera,
+                area,
+                selected.contains(node),
+                self.incoming(*node),
+            ) {
+                actions.extend(node_actions(&response, view_model));
+            }
+        }
+        actions
+    }
+
+    fn incoming(&self, node: usize) -> usize {
+        self.lines
+            .1
+            .iter()
+            .filter(|line| line.to == node)
+            .map(|line| line.count)
+            .sum()
+    }
+
+    /// From circle edge to circle edge, with an arrow at the node depended on;
     /// lines both ways between two nodes sit side by side.
-    fn show_dependency(&self, ui: &Ui, dependency: &DependencyViewModel, fit: &Fit) {
+    fn draw_line(
+        &self,
+        painter: &eframe::egui::Painter,
+        line: &DependencyViewModel,
+        camera: Camera,
+        area: Rect,
+    ) {
         let (from, to) = (
-            &self.view_model.nodes[dependency.from],
-            &self.view_model.nodes[dependency.to],
+            &self.view_model.nodes[line.from],
+            &self.view_model.nodes[line.to],
         );
         let (start, end) = (
-            fit.to_screen(pos2(from.x, from.y)),
-            fit.to_screen(pos2(to.x, to.y)),
+            camera.to_screen(pos2(from.x, from.y), area),
+            camera.to_screen(pos2(to.x, to.y), area),
         );
         let direction = (end - start).normalized();
         let beside = direction.rot90() * 3.0;
-        let start = start + direction * from.radius * fit.scale + beside;
-        let end = end - direction * to.radius * fit.scale + beside;
-        let painter = ui.painter();
-        painter.line_segment([start, end], Stroke::new(dependency.width, LINE_COLOR));
+        let start = start + direction * from.radius * camera.scale + beside;
+        let end = end - direction * to.radius * camera.scale + beside;
+        painter.line_segment([start, end], Stroke::new(line.width, LINE_COLOR));
         let back = end - direction * ARROW_LENGTH;
-        let side = direction.rot90() * (ARROW_LENGTH / 2.0 + dependency.width);
+        let side = direction.rot90() * (ARROW_LENGTH / 2.0 + line.width);
         painter.add(Shape::convex_polygon(
             vec![end, back + side, back - side],
             LINE_COLOR,
             Stroke::NONE,
         ));
-        if dependency.count > 1 {
+        if line.count > 1 {
             let middle = start + (end - start) / 2.0 + beside * 4.0;
             painter.text(
                 middle,
                 Align2::CENTER_CENTER,
-                dependency.count.to_string(),
+                line.count.to_string(),
                 FontId::proportional(12.0),
                 LINE_COLOR,
             );
@@ -98,36 +292,114 @@ impl GraphRenderer {
     }
 }
 
-fn circle_bounds(node: &NodeViewModel) -> Rect {
+impl Camera {
+    fn to_screen(&self, point: Pos2, area: Rect) -> Pos2 {
+        area.center() + (point - self.center) * self.scale
+    }
+
+    /// The graph point under `pointer` stays where it is.
+    fn zoomed(self, factor: f32, pointer: Pos2, area: Rect) -> Camera {
+        let under_pointer = self.center + (pointer - area.center()) / self.scale;
+        let scale = self.scale * factor;
+        Camera {
+            center: under_pointer - (pointer - area.center()) / scale,
+            scale,
+        }
+    }
+
+    /// A step of a fifth of the way, evenly in zoom; close enough snaps.
+    fn toward(self, target: Camera) -> Camera {
+        let scale = self.scale * (target.scale / self.scale).powf(0.2);
+        let center = self.center + (target.center - self.center) * 0.2;
+        let arrived = (scale / target.scale - 1.0).abs() < 0.01
+            && (center - target.center).length() * scale < 1.0;
+        match arrived {
+            true => target,
+            false => Camera { center, scale },
+        }
+    }
+}
+
+fn circle(node: &NodeViewModel) -> Rect {
     Rect::from_center_size(pos2(node.x, node.y), Vec2::splat(2.0 * node.radius))
 }
 
-fn show_node(ui: &mut Ui, node: &NodeViewModel, fit: &Fit, selected: bool) -> Response {
-    let center = fit.to_screen(pos2(node.x, node.y));
-    let radius = node.radius * fit.scale;
+fn colour(node: &NodeViewModel, alpha: f32) -> Color32 {
     let [red, green, blue] = node.color;
-    let outline = match selected {
+    Color32::from_rgba_unmultiplied(red, green, blue, (alpha * 255.0) as u8)
+}
+
+fn outline(selected: bool, colour: Color32) -> Stroke {
+    match selected {
         true => Stroke::new(3.0, SELECTION_COLOR),
-        false => Stroke::NONE,
-    };
-    ui.painter()
-        .circle(center, radius, Color32::from_rgb(red, green, blue), outline);
-    let circle = Rect::from_center_size(center, Vec2::splat(2.0 * radius));
-    let area = ui.interact(
-        circle,
+        false => Stroke::new(1.5, colour),
+    }
+}
+
+/// Fades from filled to a faint disc as it opens; its name moves to the top edge.
+fn draw_open_node(
+    ui: &mut Ui,
+    node: &NodeViewModel,
+    camera: Camera,
+    area: Rect,
+    openness: f32,
+    selected: bool,
+) -> Response {
+    let center = camera.to_screen(pos2(node.x, node.y), area);
+    let radius = node.radius * camera.scale;
+    let fill = colour(node, 1.0 - 0.8 * openness);
+    ui.painter_at(area)
+        .circle(center, radius, fill, outline(selected, colour(node, 1.0)));
+    let name_at = center - Vec2::new(0.0, radius * (0.89 * openness));
+    let name = Rect::from_center_size(name_at, Vec2::new(radius, 18.0));
+    ui.put(
+        name,
+        Label::new(RichText::new(&node.name).strong())
+            .sense(Sense::click())
+            .selectable(false),
+    )
+    .on_hover_text(hover_text(node, None))
+}
+
+/// `None` when the node is outside the view.
+fn draw_node(
+    ui: &mut Ui,
+    node: &NodeViewModel,
+    camera: Camera,
+    area: Rect,
+    selected: bool,
+    incoming: usize,
+) -> Option<Response> {
+    let center = camera.to_screen(pos2(node.x, node.y), area);
+    let radius = node.radius * camera.scale;
+    let bounds = Rect::from_center_size(center, Vec2::splat(2.0 * radius));
+    if !area.intersects(bounds) {
+        return None;
+    }
+    ui.painter_at(area).circle(
+        center,
+        radius,
+        colour(node, 1.0),
+        outline(selected, colour(node, 1.0)),
+    );
+    let circle_response = ui.interact(
+        bounds,
         ui.scope_id().with(("node", node.id)),
         Sense::click(),
     );
+    if radius < NAME_MIN_RADIUS {
+        return Some(circle_response.on_hover_text(&node.name));
+    }
     // the hover text sits on the name: on the bare circle it would become the circle's accessible name
     let label = ui
         .put(
-            circle,
+            bounds,
             Label::new(&node.name)
                 .sense(Sense::click())
                 .selectable(false),
         )
-        .on_hover_text(hover_text(node));
-    if let Some(detail) = &node.detail {
+        .on_hover_text(hover_text(node, Some(incoming)));
+    if let Some(detail) = node.detail.as_ref().filter(|_| radius > 40.0) {
         let below =
             Rect::from_center_size(center + Vec2::new(0.0, 16.0), Vec2::new(2.0 * radius, 14.0));
         ui.put(
@@ -135,19 +407,19 @@ fn show_node(ui: &mut Ui, node: &NodeViewModel, fit: &Fit, selected: bool) -> Re
             Label::new(RichText::new(detail).small()).selectable(false),
         );
     }
-    area | label
+    Some(circle_response | label)
 }
 
 /// Why a node is red, or how busy it is.
-fn hover_text(node: &NodeViewModel) -> String {
-    match &node.error {
-        Some(error) => error.clone(),
-        None => format!("{} incoming dependencies", node.incoming),
+fn hover_text(node: &NodeViewModel, incoming: Option<usize>) -> String {
+    match (&node.error, incoming) {
+        (Some(error), _) => error.clone(),
+        (None, Some(incoming)) => format!("{} incoming dependencies", incoming),
+        (None, None) => node.detail.clone().unwrap_or_else(|| node.name.clone()),
     }
 }
 
-/// A click selects, a click with Ctrl adds to the selection, a double click zooms in;
-/// the right-click menu offers all of it.
+/// A click selects, a click with Ctrl adds to the selection; the right-click menu offers more.
 fn node_actions(response: &Response, node: &NodeViewModel) -> Vec<GraphAction> {
     let mut actions = Vec::new();
     if response.clicked() {
@@ -157,17 +429,14 @@ fn node_actions(response: &Response, node: &NodeViewModel) -> Vec<GraphAction> {
             adding,
         });
     }
-    if response.double_clicked() && node.has_children {
-        actions.push(GraphAction::ZoomIn(node.id));
-    }
     response.context_menu(|ui| actions.extend(menu(ui, node)));
     actions
 }
 
 fn menu(ui: &mut Ui, node: &NodeViewModel) -> Option<GraphAction> {
     let mut chosen = None;
-    if node.has_children && ui.button("Zoom in").clicked() {
-        chosen = Some(GraphAction::ZoomIn(node.id));
+    if !node.children.is_empty() && ui.button("Zoom to").clicked() {
+        chosen = Some(GraphAction::ZoomTo(node.id));
     }
     if node.detail.is_some() && ui.button("Open in editor").clicked() {
         chosen = Some(GraphAction::OpenEditor(node.id));
@@ -178,74 +447,108 @@ fn menu(ui: &mut Ui, node: &NodeViewModel) -> Option<GraphAction> {
     chosen
 }
 
-/// Maps graph units onto the screen so the graph fits the area, centered.
-struct Fit {
-    scale: f32,
-    graph_center: Pos2,
-    area_center: Pos2,
-}
-
-impl Fit {
-    fn new(bounds: Rect, area: Rect) -> Self {
-        let scale = (area.width() / bounds.width()).min(area.height() / bounds.height());
-        Self {
-            scale,
-            graph_center: bounds.center(),
-            area_center: area.center(),
-        }
-    }
-
-    fn to_screen(&self, point: Pos2) -> Pos2 {
-        self.area_center + (point - self.graph_center) * self.scale
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use eframe::egui::Event;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    /// shop holds Cart.cs; side by side with billing, both too small to open.
+    fn shop_and_billing() -> GraphViewModel {
+        GraphViewModel {
+            nodes: vec![
+                NodeViewModel {
+                    children: vec![2],
+                    ..node(0, "shop", 62.5, 50.0)
+                },
+                NodeViewModel {
+                    detail: Some("src/Billing.cs:3".to_string()),
+                    ..node(1, "billing", -62.5, 50.0)
+                },
+                NodeViewModel {
+                    detail: Some("shop/Cart.cs:1".to_string()),
+                    ..node(2, "Cart.cs", 62.5, 27.0)
+                },
+            ],
+            top_level: vec![0, 1],
+        }
+    }
+
+    fn node(id: usize, name: &str, x: f32, radius: f32) -> NodeViewModel {
+        NodeViewModel {
+            id,
+            name: name.to_string(),
+            x,
+            radius,
+            color: [40, 90, 60],
+            ..NodeViewModel::default()
+        }
+    }
+
+    fn one_line(shown: &[usize]) -> Vec<DependencyViewModel> {
+        vec![DependencyViewModel {
+            from: shown[0],
+            to: shown[1],
+            count: 4,
+            width: 4.0,
+        }]
+    }
+
+    /// The harness, and the actions of all frames so far.
+    fn showing(view_model: GraphViewModel) -> (Harness<'static>, Rc<RefCell<Vec<GraphAction>>>) {
+        let mut renderer = GraphRenderer::new(view_model);
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let recorded = actions.clone();
+        let mut harness = Harness::new_ui(move |ui| {
+            recorded
+                .borrow_mut()
+                .extend(renderer.show(ui, &[], &one_line))
+        });
+        harness.run();
+        (harness, actions)
+    }
+
     #[test]
     fn shows_a_hint_when_there_are_no_nodes() {
-        let renderer = GraphRenderer::new(GraphViewModel::default());
-
-        let harness = Harness::new_ui(|ui| {
-            renderer.show(ui, &[]);
-        });
+        let (harness, _) = showing(GraphViewModel::default());
 
         assert!(harness.query_by_label("No nodes found").is_some());
     }
 
     #[test]
-    fn shows_the_names_and_source_locations_of_the_nodes() {
-        let renderer = GraphRenderer::new(two_nodes());
-
-        let harness = Harness::new_ui(|ui| {
-            renderer.show(ui, &[]);
-        });
+    fn a_small_node_shows_its_name_and_location_but_not_its_children() {
+        let (harness, _) = showing(shop_and_billing());
 
         assert!(harness.query_by_label("shop").is_some());
-        assert!(harness.query_by_label("billing").is_some());
         assert!(harness.query_by_label("src/Billing.cs:3").is_some());
-        assert!(harness.query_by_label("No nodes found").is_none());
+        assert!(harness.query_by_label("Cart.cs").is_none());
+    }
+
+    #[test]
+    fn zooming_in_on_a_node_reveals_its_children() {
+        let (mut harness, _) = showing(shop_and_billing());
+
+        harness.get_by_label("shop").hover();
+        harness.input_mut().events.push(Event::Zoom(2.0));
+        harness.run();
+
+        assert!(harness.query_by_label("Cart.cs").is_some());
+        assert!(
+            harness.query_by_label("shop").is_some(),
+            "the open node keeps its name"
+        );
     }
 
     #[test]
     fn shows_the_error_of_a_node_as_a_tooltip_on_hover() {
-        let renderer = GraphRenderer::new(GraphViewModel {
-            nodes: vec![NodeViewModel {
-                color: [200, 40, 40],
-                error: Some("permission denied".to_string()),
-                ..node(0, "billing", 0.0)
-            }],
-            dependencies: Vec::new(),
-        });
-        let mut harness = Harness::new_ui(|ui| {
-            renderer.show(ui, &[]);
-        });
+        let mut view_model = shop_and_billing();
+        view_model.nodes[1].error = Some("permission denied".to_string());
+        let (mut harness, _) = showing(view_model);
         assert!(harness.query_by_label("permission denied").is_none());
 
         harness.get_by_label("billing").hover();
@@ -254,74 +557,33 @@ mod tests {
         assert!(harness.query_by_label("permission denied").is_some());
     }
 
-    fn actions_after(act: impl FnOnce(&mut Harness)) -> Vec<GraphAction> {
-        let renderer = GraphRenderer::new(two_nodes());
-        let actions = Rc::new(RefCell::new(Vec::new()));
-        let recorded = actions.clone();
-        let mut harness =
-            Harness::new_ui(move |ui| recorded.borrow_mut().extend(renderer.show(ui, &[])));
-        act(&mut harness);
-        harness.run();
-        drop(harness);
-        actions.take()
-    }
-
     #[test]
     fn a_click_selects_the_node() {
-        let actions = actions_after(|harness| harness.get_by_label("shop").click());
+        let (mut harness, actions) = showing(shop_and_billing());
 
-        assert!(actions.contains(&GraphAction::Select {
-            node: 7,
+        harness.get_by_label("shop").click();
+        harness.run();
+
+        assert!(actions.borrow().contains(&GraphAction::Select {
+            node: 0,
             adding: false
         }));
     }
 
     #[test]
-    fn the_right_click_menu_zooms_in_and_opens_the_editor() {
-        let zoom = actions_after(|harness| {
-            harness.get_by_label("shop").click_secondary();
-            harness.run();
-            harness.get_by_label("Zoom in").click();
-        });
-        let open = actions_after(|harness| {
-            harness.get_by_label("billing").click_secondary();
-            harness.run();
-            harness.get_by_label("Open in editor").click();
-        });
+    fn the_right_click_menu_zooms_to_a_node_and_opens_the_editor() {
+        let (mut harness, actions) = showing(shop_and_billing());
 
-        assert!(zoom.contains(&GraphAction::ZoomIn(7)));
-        assert!(open.contains(&GraphAction::OpenEditor(8)));
-    }
+        harness.get_by_label("shop").click_secondary();
+        harness.run();
+        harness.get_by_label("Zoom to").click();
+        harness.run();
+        harness.get_by_label("billing").click_secondary();
+        harness.run();
+        harness.get_by_label("Open in editor").click();
+        harness.run();
 
-    fn two_nodes() -> GraphViewModel {
-        GraphViewModel {
-            nodes: vec![
-                NodeViewModel {
-                    has_children: true,
-                    ..node(7, "shop", 62.5)
-                },
-                NodeViewModel {
-                    detail: Some("src/Billing.cs:3".to_string()),
-                    ..node(8, "billing", -62.5)
-                },
-            ],
-            dependencies: vec![DependencyViewModel {
-                from: 0,
-                to: 1,
-                count: 4,
-                width: 4.0,
-            }],
-        }
-    }
-
-    fn node(id: usize, name: &str, x: f32) -> NodeViewModel {
-        NodeViewModel {
-            id,
-            name: name.to_string(),
-            x,
-            radius: 50.0,
-            color: [40, 90, 60],
-            ..NodeViewModel::default()
-        }
+        assert!(actions.borrow().contains(&GraphAction::ZoomTo(0)));
+        assert!(actions.borrow().contains(&GraphAction::OpenEditor(1)));
     }
 }
