@@ -1,5 +1,4 @@
-use crate::{Graph, GraphViewModel};
-
+/// Places circles of the given radii without overlap; returns their centers.
 pub trait GraphLayout {
-    fn layout(&self, graph: &Graph) -> GraphViewModel;
+    fn place(&self, radii: &[f32]) -> Vec<(f32, f32)>;
 }

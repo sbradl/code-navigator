@@ -1,27 +1,33 @@
+use std::collections::HashMap;
 use std::io;
 
 use crate::graph_builder::GraphBuilder;
+use crate::source_code::Language;
+use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
 use crate::visitor::{follow, visit_contents};
 use crate::{Directory, File, Graph, Visitor};
 
 /// MSBuild projects: C#, F#, Visual Basic, and C++, managed or native.
 const PROJECT_EXTENSIONS: [&str; 4] = ["csproj", "fsproj", "vbproj", "vcxproj"];
 
-/// A project is a node named after its file; a solution gathers the projects
-/// it lists into one node named after its file. A project in two solutions
-/// belongs to the first one found.
+/// A project is a node named after its file; a solution is a node named after
+/// its file, with the projects it lists as children. A project in two solutions
+/// belongs to the first one found. Beneath a project sit its folders, its C# and
+/// C++ files, and their classes and methods.
 #[derive(Default)]
 pub struct DotNetVisitor {
     builder: GraphBuilder,
     folder_path: Vec<String>,
     projects: Vec<Project>,
     solutions: Vec<Solution>,
+    source_files: Vec<SourceFile>,
 }
 
 /// Projects are known by their path, see `path_key`.
 struct Project {
     path: String,
     name: String,
+    folder: Vec<String>,
     references: Vec<String>,
 }
 
@@ -43,6 +49,9 @@ impl Visitor for DotNetVisitor {
         let file_name = file.name();
         let (name, extension) = split_extension(&file_name);
         let is_project = PROJECT_EXTENSIONS.contains(&extension.as_str());
+        if is_source(&file_name) {
+            return self.add_source_file(file);
+        }
         if !is_project && extension != "sln" && extension != "slnx" {
             return;
         }
@@ -57,12 +66,16 @@ impl Visitor for DotNetVisitor {
     }
 
     fn graph(mut self) -> Graph {
-        for solution in std::mem::take(&mut self.solutions) {
-            self.add_solution_node(solution);
-        }
-        for project in std::mem::take(&mut self.projects) {
-            self.add_project_node(project);
-        }
+        let solution_of = self.add_solution_nodes();
+        let owners: Vec<Owner> = std::mem::take(&mut self.projects)
+            .into_iter()
+            .map(|project| self.add_project_node(project, &solution_of))
+            .collect();
+        add_source_trees(
+            &mut self.builder,
+            &owners,
+            std::mem::take(&mut self.source_files),
+        );
         self.builder.graph()
     }
 }
@@ -72,6 +85,7 @@ impl DotNetVisitor {
         let project = Project {
             path: path_key(&self.folder_path, file_name).unwrap_or_default(),
             name,
+            folder: self.folder_path.clone(),
             references: self.path_keys(references),
         };
         self.projects.push(project);
@@ -90,27 +104,58 @@ impl DotNetVisitor {
             .collect()
     }
 
-    fn add_solution_node(&mut self, solution: Solution) {
-        let node = self.builder.add_node(solution.name);
-        for project in solution.projects {
-            self.builder.lead(project, node);
+    fn add_source_file(&mut self, file: &dyn File) {
+        // shortcut: an unreadable source file is left out; show it as an error node when developers miss files
+        if let Ok(content) = file.content() {
+            let folder = self.folder_path.clone();
+            self.source_files.push(SourceFile {
+                folder,
+                name: file.name(),
+                content,
+            });
         }
     }
 
-    fn add_project_node(&mut self, project: Project) {
-        let node = match self.builder.node_of(&project.path) {
-            Some(solution) => solution,
+    /// The solution node of each project path the solutions list; the first solution wins.
+    fn add_solution_nodes(&mut self) -> HashMap<String, usize> {
+        let mut solution_of = HashMap::new();
+        for solution in std::mem::take(&mut self.solutions) {
+            let node = self.builder.add_node(solution.name);
+            for project in solution.projects {
+                solution_of.entry(project).or_insert(node);
+            }
+        }
+        solution_of
+    }
+
+    fn add_project_node(
+        &mut self,
+        project: Project,
+        solution_of: &HashMap<String, usize>,
+    ) -> Owner {
+        let node = match solution_of.get(&project.path) {
+            Some(solution) => self.builder.add_child(*solution, project.name),
             None => self.builder.add_node(project.name),
         };
+        self.builder.set_folder(node, relative(&project.folder));
         self.builder.lead(project.path, node);
         for reference in project.references {
             self.builder.refer(node, reference);
+        }
+        Owner {
+            node,
+            folder: project.folder,
         }
     }
 
     fn folder_name(&self) -> String {
         self.folder_path.last().cloned().unwrap_or_default()
     }
+}
+
+/// C# and C++ code, managed or native; F# and Visual Basic files are not read yet.
+fn is_source(file_name: &str) -> bool {
+    Language::of(file_name).is_some() && !Language::is_typescript(file_name)
 }
 
 /// The projects a project references, or a solution lists.
@@ -162,8 +207,7 @@ fn xml_paths(content: &str, element: &str, attribute: &str) -> io::Result<Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Dependency;
-    use crate::test_tree::{StubDirectory, names_of};
+    use crate::test_tree::{StubDirectory, names_beneath, names_of, top_level_dependencies};
 
     fn graph_of(root: &StubDirectory) -> Graph {
         let mut visitor = DotNetVisitor::default();
@@ -216,10 +260,11 @@ EndProject
     }
 
     #[test]
-    fn a_solution_gathers_its_projects_including_managed_cpp_into_one_node() {
+    fn a_solution_has_the_projects_it_lists_including_managed_cpp_as_children() {
         let graph = graph_of(&shop_with_solution("Shop.sln", SOLUTION));
 
         assert_eq!(names_of(&graph), vec!["Shop", "Tools"]);
+        assert_eq!(names_beneath(&graph, Some(0)), vec!["Billing", "Interop"]);
     }
 
     #[test]
@@ -235,13 +280,7 @@ EndProject
     fn a_project_reference_into_a_solution_depends_on_the_solution_ignoring_case() {
         let graph = graph_of(&shop_with_solution("Shop.sln", SOLUTION));
 
-        assert_eq!(
-            graph.nodes[1].dependencies,
-            vec![Dependency {
-                target: 0,
-                count: 1
-            }]
-        );
+        assert_eq!(top_level_dependencies(&graph), vec![(1, 0, 1)]);
     }
 
     #[test]
@@ -253,15 +292,7 @@ EndProject
             ))
             .with_directory(StubDirectory::new("Core").with_file("Core.csproj", &project(&[])));
 
-        let graph = graph_of(&root);
-
-        assert_eq!(
-            graph.nodes[0].dependencies,
-            vec![Dependency {
-                target: 1,
-                count: 1
-            }]
-        );
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(0, 1, 1)]);
     }
 
     #[test]
@@ -279,5 +310,53 @@ EndProject
         let root = StubDirectory::new("repo").with_directory(StubDirectory::unreadable("secret"));
 
         assert!(graph_of(&root).nodes[0].error.is_some());
+    }
+
+    fn shop_with_code() -> StubDirectory {
+        StubDirectory::new("repo")
+            .with_directory(
+                StubDirectory::new("Shop")
+                    .with_file("Shop.csproj", &project(&["../Billing/Billing.csproj"]))
+                    .with_directory(StubDirectory::new("Carts").with_file(
+                        "Cart.cs",
+                        "namespace Shop;\n\npublic class Cart\n{\n    public void Checkout(Invoice invoice)\n    {\n        Charge(invoice);\n    }\n}\n",
+                    )),
+            )
+            .with_directory(
+                StubDirectory::new("Billing")
+                    .with_file("Billing.csproj", &project(&[]))
+                    .with_file(
+                        "Invoice.cs",
+                        "public class Invoice\n{\n    public static void Charge(Invoice invoice) { }\n}\n",
+                    ),
+            )
+    }
+
+    #[test]
+    fn beneath_a_project_sit_its_folders_files_classes_and_methods_with_their_source_locations() {
+        let graph = graph_of(&shop_with_code());
+        let shop = graph.node_named(&["Shop".to_string()]);
+
+        assert_eq!(names_beneath(&graph, shop), vec!["Carts"]);
+        let checkout = graph
+            .node_named(&["Shop", "Carts", "Cart.cs", "Cart", "Checkout"].map(String::from))
+            .unwrap();
+        assert_eq!(
+            graph.nodes[checkout].location,
+            Some(crate::SourceLocation {
+                file: "Shop/Carts/Cart.cs".to_string(),
+                line: 5,
+                last_line: 8
+            })
+        );
+    }
+
+    #[test]
+    fn code_using_a_class_and_calling_a_method_of_another_project_adds_to_the_projects_dependency()
+    {
+        let graph = graph_of(&shop_with_code());
+
+        // the project reference, the use of Invoice, and the call of Charge
+        assert_eq!(top_level_dependencies(&graph), vec![(0, 1, 3)]);
     }
 }

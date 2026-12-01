@@ -1,10 +1,17 @@
 const APP_NAME: &str = "code navigator";
 
+mod change_feed;
+mod diff_panel;
+mod editor_settings_file;
+mod editor_window;
 mod error_message;
 mod file_system;
 mod file_system_repository_selector;
+mod git_diff_source;
 mod graph_renderer;
 mod main_window;
+mod process_launcher;
+mod top_bar;
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
@@ -12,13 +19,16 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+pub use change_feed::{ChangeFeed, watch_changes};
+pub use editor_settings_file::EditorSettingsFile;
 pub use error_message::show_error;
 pub use file_system::FileSystemDirectory;
 pub use file_system_repository_selector::FileSystemRepositorySelector;
-pub use main_window::MainWindow;
+pub use git_diff_source::GitDiffSource;
+pub use main_window::{MainWindow, Services};
+pub use process_launcher::ProcessLauncher;
 use use_cases::{
-    GraphViewModel, InvalidRepository, Repository, RepositorySelector, RingLayout,
-    ScanRepositoryUseCase, SelectRepositoryUseCase,
+    Graph, InvalidRepository, RepositorySelector, ScanRepositoryUseCase, SelectRepositoryUseCase,
 };
 
 /// `None` when the developer canceled the selection.
@@ -26,21 +36,28 @@ pub fn start(
     selector: Rc<dyn RepositorySelector>,
 ) -> Result<Option<MainWindow>, InvalidRepository> {
     let repository = SelectRepositoryUseCase::new(selector).handle()?;
-    Ok(repository
-        .map(|repository| MainWindow::showing(&repository, scan_in_background(&repository))))
+    Ok(repository.map(|repository| {
+        let path = repository.to_string();
+        MainWindow::new(repository, services_for(path))
+    }))
+}
+
+fn services_for(path: String) -> Services {
+    Services {
+        changes: watch_changes(GitDiffSource::new(&path)),
+        scan: Box::new(move || {
+            let path = path.clone();
+            run_in_background(move || scan(path))
+        }),
+        launcher: Rc::new(ProcessLauncher),
+        editor_settings: Rc::new(EditorSettingsFile::in_config_folder()),
+    }
 }
 
 /// The scan result, or the message of a crashed scan.
-pub type ScanResult = Result<GraphViewModel, String>;
+pub type ScanResult = Result<Graph, String>;
 
-fn scan_in_background(repository: &Repository) -> Receiver<ScanResult> {
-    let path = repository.to_string();
-    run_in_background(move || scan(path))
-}
-
-fn run_in_background(
-    work: impl FnOnce() -> GraphViewModel + Send + 'static,
-) -> Receiver<ScanResult> {
+fn run_in_background(work: impl FnOnce() -> Graph + Send + 'static) -> Receiver<ScanResult> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         // A send error only means the window is gone.
@@ -59,9 +76,8 @@ fn crash_message(payload: Box<dyn Any + Send>) -> String {
     }
 }
 
-fn scan(path: String) -> GraphViewModel {
-    let folder = FileSystemDirectory::new(path);
-    ScanRepositoryUseCase::new(Rc::new(RingLayout)).handle(&folder)
+fn scan(path: String) -> Graph {
+    ScanRepositoryUseCase.handle(&FileSystemDirectory::new(path))
 }
 
 #[cfg(test)]

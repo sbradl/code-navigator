@@ -1,4 +1,6 @@
-use crate::Node;
+use std::collections::{BTreeMap, HashMap};
+
+use crate::{Diff, Node};
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Graph {
@@ -16,6 +18,118 @@ impl Graph {
         merged
     }
 
+    /// The children of `zoom`, or the top-level nodes when `zoom` is `None`.
+    pub fn children_of(&self, zoom: Option<usize>) -> Vec<usize> {
+        match zoom {
+            Some(node) => self.nodes[node].children.clone(),
+            None => self
+                .nodes
+                .iter()
+                .filter(|node| node.parent.is_none())
+                .map(|node| node.id)
+                .collect(),
+        }
+    }
+
+    /// The nodes from the top level down to `node`.
+    pub fn path_to(&self, node: usize) -> Vec<usize> {
+        let mut path = vec![node];
+        let mut current = node;
+        while let Some(parent) = self.nodes[current].parent {
+            path.push(parent);
+            current = parent;
+        }
+        path.reverse();
+        path
+    }
+
+    /// The names from the top level down to `node`; they find the node again after a new scan.
+    pub fn names_to(&self, node: usize) -> Vec<String> {
+        self.path_to(node)
+            .into_iter()
+            .map(|id| self.nodes[id].name.clone())
+            .collect()
+    }
+
+    pub fn node_named(&self, names: &[String]) -> Option<usize> {
+        let mut found = None;
+        for name in names {
+            found = Some(self.child_named(found, name)?);
+        }
+        found
+    }
+
+    /// The dependencies between `nodes` as (from, to, count) indexes into `nodes`:
+    /// every dependency of a node beneath one of them counts for that one.
+    pub fn dependencies_between(&self, nodes: &[usize]) -> Vec<(usize, usize, usize)> {
+        let index: HashMap<usize, usize> = nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (*node, index))
+            .collect();
+        let mut counts = BTreeMap::new();
+        for (from, node) in nodes.iter().enumerate() {
+            for (target, count) in self.dependencies_beneath(*node) {
+                match self.shown_as(target, &index) {
+                    Some(to) if to != from => *counts.entry((from, to)).or_default() += count,
+                    _ => {}
+                }
+            }
+        }
+        counts
+            .into_iter()
+            .map(|((from, to), count)| (from, to, count))
+            .collect()
+    }
+
+    /// Per node id: true when the node or a node beneath it holds a change.
+    pub fn changed(&self, diff: &Diff) -> Vec<bool> {
+        let mut changed = vec![false; self.nodes.len()];
+        for (file, range) in diff.changes() {
+            for node in self.nodes.iter().filter(|node| node.holds(file, range)) {
+                for id in self.path_to(node.id) {
+                    changed[id] = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// True when `node` or a node beneath it holds some of `lines` of `file`.
+    pub fn holds_beneath(&self, node: usize, file: &str, lines: Option<(usize, usize)>) -> bool {
+        self.nodes[node].holds(file, lines)
+            || self.nodes[node]
+                .children
+                .iter()
+                .any(|child| self.holds_beneath(*child, file, lines))
+    }
+
+    fn child_named(&self, parent: Option<usize>, name: &str) -> Option<usize> {
+        self.children_of(parent)
+            .into_iter()
+            .find(|child| self.nodes[*child].name == name)
+    }
+
+    fn dependencies_beneath(&self, node: usize) -> Vec<(usize, usize)> {
+        let own = self.nodes[node]
+            .dependencies
+            .iter()
+            .map(|dependency| (dependency.target, dependency.count));
+        let children = self.nodes[node]
+            .children
+            .iter()
+            .flat_map(|child| self.dependencies_beneath(*child));
+        own.chain(children).collect()
+    }
+
+    /// The index of the shown node that `node` is, or sits beneath.
+    fn shown_as(&self, node: usize, index: &HashMap<usize, usize>) -> Option<usize> {
+        self.path_to(node)
+            .iter()
+            .rev()
+            .find_map(|id| index.get(id).copied())
+    }
+
     fn add(&mut self, graph: Graph) {
         let earlier = self.nodes.len();
         let new_ids: Vec<usize> = graph
@@ -27,6 +141,10 @@ impl Graph {
             })
             .collect();
         for node in &mut self.nodes[earlier..] {
+            node.parent = node.parent.map(|parent| new_ids[parent]);
+            node.children
+                .iter_mut()
+                .for_each(|child| *child = new_ids[*child]);
             for dependency in &mut node.dependencies {
                 dependency.target = new_ids[dependency.target];
             }
@@ -35,9 +153,9 @@ impl Graph {
 
     fn same_error_node(&self, node: &Node, earlier: usize) -> Option<usize> {
         node.error.as_ref()?;
-        self.nodes[..earlier]
-            .iter()
-            .position(|known| known.name == node.name && known.error == node.error)
+        self.nodes[..earlier].iter().position(|known| {
+            known.parent.is_none() && known.name == node.name && known.error == node.error
+        })
     }
 
     fn push(&mut self, mut node: Node) -> usize {
@@ -59,6 +177,7 @@ mod tests {
             name: name.to_string(),
             error: error.map(str::to_string),
             dependencies,
+            ..Node::default()
         }
     }
 
@@ -107,5 +226,76 @@ mod tests {
         };
 
         assert_eq!(Graph::merged([unreadable(), unreadable()]).nodes.len(), 1);
+    }
+
+    fn tree() -> Graph {
+        // shop > (api > orders, web > cart), billing; cart uses orders twice and billing once
+        let mut graph = Graph {
+            nodes: vec![
+                node(0, "shop", None, vec![]),
+                node(1, "api", None, vec![]),
+                node(2, "orders", None, vec![]),
+                node(3, "web", None, vec![]),
+                node(
+                    4,
+                    "cart",
+                    None,
+                    vec![
+                        Dependency {
+                            target: 2,
+                            count: 2,
+                        },
+                        Dependency {
+                            target: 5,
+                            count: 1,
+                        },
+                    ],
+                ),
+                node(5, "billing", None, vec![]),
+            ],
+        };
+        for (child, parent) in [(1, 0), (2, 1), (3, 0), (4, 3)] {
+            graph.nodes[child].parent = Some(parent);
+            graph.nodes[parent].children.push(child);
+        }
+        graph
+    }
+
+    #[test]
+    fn dependencies_between_nodes_count_the_dependencies_of_the_nodes_beneath() {
+        let graph = tree();
+
+        assert_eq!(graph.dependencies_between(&[1, 3]), vec![(1, 0, 2)]);
+        assert_eq!(graph.dependencies_between(&[0, 5]), vec![(0, 1, 1)]);
+    }
+
+    #[test]
+    fn children_of_nothing_are_the_top_level_nodes() {
+        assert_eq!(tree().children_of(None), vec![0, 5]);
+    }
+
+    #[test]
+    fn names_find_the_node_again() {
+        let graph = tree();
+
+        assert_eq!(graph.node_named(&graph.names_to(4)), Some(4));
+    }
+
+    #[test]
+    fn a_change_marks_the_node_that_holds_it_and_all_above() {
+        let mut graph = tree();
+        graph.nodes[2].location = Some(crate::SourceLocation {
+            file: "orders.cs".to_string(),
+            line: 10,
+            last_line: 20,
+        });
+        let diff = Diff::parse(
+            "diff --git a/orders.cs b/orders.cs\n--- a/orders.cs\n+++ b/orders.cs\n@@ -15 +15 @@\n-a\n+b\n",
+        );
+
+        assert_eq!(
+            graph.changed(&diff),
+            vec![true, true, true, false, false, false]
+        );
     }
 }

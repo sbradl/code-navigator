@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 
+use crate::source_tree::relative;
 use crate::visitor::follow;
 use crate::{Dependency, Directory, File, Graph, Node, Visitor};
 
@@ -66,7 +67,7 @@ impl RustVisitor {
             id,
             name,
             error,
-            dependencies: Vec::new(),
+            ..Node::default()
         });
         id
     }
@@ -74,6 +75,10 @@ impl RustVisitor {
     /// The crate in the current folder belongs to `node`.
     fn add_crate(&mut self, manifest: &toml::Table, node: usize) {
         self.crate_folders.push((self.folder_path.clone(), node));
+        // a workspace's node keeps the workspace's folder, which holds its members
+        self.nodes[node]
+            .folder
+            .get_or_insert_with(|| relative(&self.folder_path));
         self.record_path_dependencies(manifest, node);
     }
 
@@ -293,7 +298,7 @@ mod tests {
             id,
             name: name.to_string(),
             error: None,
-            dependencies: Vec::new(),
+            ..Node::default()
         }
     }
 
@@ -437,10 +442,45 @@ mod tests {
         );
     }
 
+    /// Without folders, which only `a_node_knows_the_folder_of_its_crate_or_workspace` checks.
     fn graph_of(root: &StubDirectory) -> Graph {
+        let mut graph = graph_with_folders_of(root);
+        graph.nodes.iter_mut().for_each(|node| node.folder = None);
+        graph
+    }
+
+    fn graph_with_folders_of(root: &StubDirectory) -> Graph {
         let mut visitor = RustVisitor::default();
         visitor.visit_directory(root);
         visitor.graph()
+    }
+
+    #[test]
+    fn a_node_knows_the_folder_of_its_crate_or_workspace() {
+        let root = StubDirectory::new("repo")
+            .with_directory(
+                StubDirectory::new("shop")
+                    .with_file("Cargo.toml", "[workspace]\nmembers = [\"api\"]\n")
+                    .with_directory(
+                        StubDirectory::new("api")
+                            .with_file("Cargo.toml", "[package]\nname = \"shop-api\"\n"),
+                    ),
+            )
+            .with_directory(
+                StubDirectory::new("tools")
+                    .with_file("Cargo.toml", "[package]\nname = \"tools\"\n"),
+            );
+
+        let folders: Vec<_> = graph_with_folders_of(&root)
+            .nodes
+            .into_iter()
+            .map(|node| node.folder)
+            .collect();
+
+        assert_eq!(
+            folders,
+            vec![Some("shop".to_string()), Some("tools".to_string())]
+        );
     }
 
     #[test]

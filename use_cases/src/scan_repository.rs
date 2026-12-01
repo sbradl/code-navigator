@@ -1,26 +1,15 @@
-use std::rc::Rc;
+use crate::{Directory, DotNetVisitor, Graph, RustVisitor, TypeScriptVisitor, Visitor};
 
-use crate::{
-    Directory, DotNetVisitor, Graph, GraphLayout, GraphViewModel, RustVisitor, TypeScriptVisitor,
-    Visitor,
-};
-
-pub struct ScanRepositoryUseCase {
-    layout: Rc<dyn GraphLayout>,
-}
+pub struct ScanRepositoryUseCase;
 
 impl ScanRepositoryUseCase {
-    pub fn new(layout: Rc<dyn GraphLayout>) -> Self {
-        Self { layout }
-    }
-
-    pub fn handle(&self, folder: &dyn Directory) -> GraphViewModel {
-        let graph = Graph::merged([
+    /// The nodes of every supported language, side by side.
+    pub fn handle(&self, folder: &dyn Directory) -> Graph {
+        Graph::merged([
             graph_of(RustVisitor::default(), folder),
             graph_of(DotNetVisitor::default(), folder),
             graph_of(TypeScriptVisitor::default(), folder),
-        ]);
-        self.layout.layout(&graph)
+        ])
     }
 }
 
@@ -33,18 +22,17 @@ fn graph_of(mut visitor: impl Visitor, folder: &dyn Directory) -> Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::RingLayout;
-    use crate::test_tree::StubDirectory;
+    use crate::test_tree::{StubDirectory, names_of};
 
-    fn node_names(view_model: GraphViewModel) -> Vec<String> {
-        view_model.nodes.into_iter().map(|node| node.name).collect()
+    fn node_names(graph: Graph) -> Vec<String> {
+        names_of(&graph).into_iter().map(str::to_string).collect()
     }
 
     #[test]
     fn handle_of_a_folder_with_a_single_crate_shows_that_crate() {
         let folder =
             StubDirectory::new("my-repo").with_file("Cargo.toml", "[package]\nname = \"shop\"\n");
-        let use_case = ScanRepositoryUseCase::new(Rc::new(RingLayout));
+        let use_case = ScanRepositoryUseCase;
 
         assert_eq!(node_names(use_case.handle(&folder)), vec!["shop"]);
     }
@@ -61,7 +49,7 @@ mod tests {
                 StubDirectory::new("web").with_file("package.json", "{\"name\": \"web\"}"),
             )
             .with_directory(StubDirectory::unreadable("secret"));
-        let use_case = ScanRepositoryUseCase::new(Rc::new(RingLayout));
+        let use_case = ScanRepositoryUseCase;
 
         assert_eq!(
             node_names(use_case.handle(&folder)),

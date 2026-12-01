@@ -14,6 +14,26 @@
       "id": "more-languages",
       "en": "Besides Rust, the graph shows .NET projects and solutions (C#, F#, Visual Basic, C++ and managed C++) and TypeScript or JavaScript packages including Angular apps, with the dependencies between them. Installed packages, build output and hidden folders are left out.",
       "de": "Neben Rust zeigt der Graph .NET-Projekte und -Solutions (C#, F#, Visual Basic, C++ und Managed C++) sowie TypeScript- oder JavaScript-Pakete samt Angular-Apps, mit den Abhängigkeiten zwischen ihnen. Installierte Pakete, Build-Ausgaben und versteckte Ordner bleiben außen vor."
+    },
+    {
+      "id": "dependency-lines",
+      "en": "Dependencies show as arrows between nodes; many dependencies make a thicker line with their count. A node many others depend on is drawn larger. Hover over a node to see how many dependencies point to it.",
+      "de": "Abhängigkeiten erscheinen als Pfeile zwischen Knoten; viele Abhängigkeiten ergeben eine dickere Linie mit ihrer Anzahl. Ein Knoten, von dem viele andere abhängen, wird größer gezeichnet. Der Tooltip zeigt, wie viele Abhängigkeiten auf ihn zeigen."
+    },
+    {
+      "id": "zoom",
+      "en": "Double-click a node, or right-click and choose \"Zoom in\", to see its children: from a solution or workspace down to projects or packages, folders, files, classes and methods, with file and line. The path at the top leads back out. Works for .NET (C#, managed and native C++) and TypeScript/JavaScript.",
+      "de": "Ein Doppelklick auf einen Knoten, oder Rechtsklick und \"Zoom in\", zeigt seine Kinder: von Solution oder Workspace über Projekte oder Pakete, Ordner und Dateien bis zu Klassen und Methoden, mit Datei und Zeile. Der Pfad oben führt wieder hinaus. Gilt für .NET (C#, Managed und natives C++) und TypeScript/JavaScript."
+    },
+    {
+      "id": "open-editor",
+      "en": "Right-click a file, class or method and choose \"Open in editor\" to open it at its line. \"Editor...\" picks Visual Studio Code, JetBrains Rider, Zed, Sublime Text, Visual Studio or a custom command; the choice is remembered.",
+      "de": "Rechtsklick auf eine Datei, Klasse oder Methode und \"Open in editor\" öffnet sie an ihrer Zeile. Unter \"Editor...\" stehen Visual Studio Code, JetBrains Rider, Zed, Sublime Text, Visual Studio oder ein eigener Befehl zur Wahl; die Wahl bleibt gespeichert."
+    },
+    {
+      "id": "live-changes",
+      "en": "Nodes whose code changed against the reference commit turn orange, live, whoever made the change. Choose the last commit, the last push or a specific commit to compare with. \"Show diff\" shows the changes, of the selected nodes only when you selected some (Ctrl+click selects several).",
+      "de": "Knoten, deren Code sich gegenüber dem Referenz-Commit geändert hat, werden live orange, egal wer die Änderung gemacht hat. Verglichen wird mit dem letzten Commit, dem letzten Push oder einem bestimmten Commit. \"Show diff\" zeigt die Änderungen, nur die der ausgewählten Knoten, wenn welche ausgewählt sind (Strg+Klick wählt mehrere)."
     }
   ]
 }

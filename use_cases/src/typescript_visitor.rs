@@ -3,6 +3,8 @@ use std::io;
 use serde_json::Value;
 
 use crate::graph_builder::GraphBuilder;
+use crate::source_code::Language;
+use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
 use crate::visitor::visit_contents;
 use crate::{Directory, File, Graph, Visitor};
 
@@ -14,13 +16,15 @@ const DEPENDENCY_SECTIONS: [&str; 4] = [
 ];
 
 /// TypeScript and JavaScript, Angular included: a package.json is a node named
-/// after its package; one with `workspaces` gathers the packages they match
-/// into its own node. A package depends on the packages it lists by name.
+/// after its package; one with `workspaces` has the packages they match as
+/// children. A package depends on the packages it lists by name. Beneath a
+/// package sit its folders, files, and their classes, functions and methods.
 #[derive(Default)]
 pub struct TypeScriptVisitor {
     builder: GraphBuilder,
     folder_path: Vec<String>,
     packages: Vec<Package>,
+    source_files: Vec<SourceFile>,
 }
 
 struct Package {
@@ -40,6 +44,9 @@ impl Visitor for TypeScriptVisitor {
     }
 
     fn visit_file(&mut self, file: &dyn File) {
+        if Language::is_typescript(&file.name()) {
+            return self.add_source_file(file);
+        }
         if file.name() != "package.json" {
             return;
         }
@@ -56,13 +63,27 @@ impl Visitor for TypeScriptVisitor {
             .filter(|package| !package.workspaces.is_empty())
             .map(|package| (package, self.builder.add_node(package.name.clone())))
             .collect();
+        let mut owners = Vec::new();
         for package in &packages {
             let node = match workspace_of(package, &workspaces) {
+                Some(workspace) if package.workspaces.is_empty() => {
+                    self.builder.add_child(workspace, package.name.clone())
+                }
                 Some(workspace) => workspace,
                 None => self.builder.add_node(package.name.clone()),
             };
+            self.builder.set_folder(node, relative(&package.folder));
             self.add_references(package, node);
+            owners.push(Owner {
+                node,
+                folder: package.folder.clone(),
+            });
         }
+        add_source_trees(
+            &mut self.builder,
+            &owners,
+            std::mem::take(&mut self.source_files),
+        );
         self.builder.graph()
     }
 }
@@ -76,6 +97,18 @@ impl TypeScriptVisitor {
             workspaces: workspace_patterns(manifest),
         };
         self.packages.push(package);
+    }
+
+    fn add_source_file(&mut self, file: &dyn File) {
+        // shortcut: an unreadable source file is left out; show it as an error node when developers miss files
+        if let Ok(content) = file.content() {
+            let folder = self.folder_path.clone();
+            self.source_files.push(SourceFile {
+                folder,
+                name: file.name(),
+                content,
+            });
+        }
     }
 
     fn add_references(&mut self, package: &Package, node: usize) {
@@ -149,8 +182,7 @@ fn parse_json(content: &str) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Dependency;
-    use crate::test_tree::{StubDirectory, names_of};
+    use crate::test_tree::{StubDirectory, names_beneath, names_of, top_level_dependencies};
 
     fn graph_of(root: &StubDirectory) -> Graph {
         let mut visitor = TypeScriptVisitor::default();
@@ -198,17 +230,11 @@ mod tests {
             ))
             .with_directory(package("ui", "ui", ""));
 
-        assert_eq!(
-            graph_of(&root).nodes[0].dependencies,
-            vec![Dependency {
-                target: 1,
-                count: 1
-            }]
-        );
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(0, 1, 1)]);
     }
 
     #[test]
-    fn a_workspace_gathers_the_packages_its_patterns_match() {
+    fn a_workspace_has_the_packages_its_patterns_match_as_children() {
         let root = StubDirectory::new("repo")
             .with_directory(
                 StubDirectory::new("shop")
@@ -228,12 +254,10 @@ mod tests {
 
         assert_eq!(names_of(&graph), vec!["shop", "billing"]);
         assert_eq!(
-            graph.nodes[0].dependencies,
-            vec![Dependency {
-                target: 1,
-                count: 1
-            }]
+            names_beneath(&graph, Some(0)),
+            vec!["@shop/ui", "@shop/web"]
         );
+        assert_eq!(top_level_dependencies(&graph), vec![(0, 1, 1)]);
     }
 
     #[test]
@@ -244,5 +268,30 @@ mod tests {
 
         assert_eq!(names_of(&graph), vec!["web"]);
         assert!(graph.nodes[0].error.is_some());
+    }
+
+    #[test]
+    fn beneath_a_package_sit_its_folders_files_and_what_they_declare() {
+        let root = package("web", "web", "").with_directory(
+            StubDirectory::new("src")
+                .with_file(
+                    "cart.component.ts",
+                    "export class CartComponent {\n  constructor(private billing: BillingService) {}\n  pay() { this.billing.charge(); }\n}\n",
+                )
+                .with_file(
+                    "billing.service.ts",
+                    "export class BillingService {\n  charge() {}\n}\n",
+                ),
+        );
+
+        let graph = graph_of(&root);
+        let src = graph.node_named(&["web", "src"].map(String::from));
+
+        assert_eq!(
+            names_beneath(&graph, src),
+            vec!["cart.component.ts", "billing.service.ts"]
+        );
+        let files = graph.children_of(src);
+        assert_eq!(graph.dependencies_between(&files), vec![(0, 1, 2)]);
     }
 }

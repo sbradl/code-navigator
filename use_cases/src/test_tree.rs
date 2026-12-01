@@ -91,6 +91,20 @@ impl File for StubFile {
     }
 }
 
+/// The names of the top-level nodes.
 pub fn names_of(graph: &crate::Graph) -> Vec<&str> {
-    graph.nodes.iter().map(|node| node.name.as_str()).collect()
+    names_beneath(graph, None)
+}
+
+pub fn names_beneath(graph: &crate::Graph, node: Option<usize>) -> Vec<&str> {
+    graph
+        .children_of(node)
+        .into_iter()
+        .map(|child| graph.nodes[child].name.as_str())
+        .collect()
+}
+
+/// The dependencies between the top-level nodes, as (from, to, count) positions among them.
+pub fn top_level_dependencies(graph: &crate::Graph) -> Vec<(usize, usize, usize)> {
+    graph.dependencies_between(&graph.children_of(None))
 }
