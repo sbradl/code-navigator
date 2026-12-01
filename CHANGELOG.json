@@ -34,6 +34,38 @@
       "id": "live-changes",
       "en": "Nodes whose code changed against the reference commit turn orange, live, whoever made the change. Choose the last commit, the last push or a specific commit to compare with. \"Show diff\" shows the changes, of the selected nodes only when you selected some (Ctrl+click selects several).",
       "de": "Knoten, deren Code sich gegenüber dem Referenz-Commit geändert hat, werden live orange, egal wer die Änderung gemacht hat. Verglichen wird mit dem letzten Commit, dem letzten Push oder einem bestimmten Commit. \"Show diff\" zeigt die Änderungen, nur die der ausgewählten Knoten, wenn welche ausgewählt sind (Strg+Klick wählt mehrere)."
+    },
+    {
+      "id": "export-graph",
+      "en": "\"Export graph...\" saves the graph as JSON: every node with its path and source location, and every dependency with the names in the code or manifest that cause it.",
+      "de": "\"Export graph...\" speichert den Graphen als JSON: jeden Knoten mit Pfad und Quellort und jede Abhängigkeit mit den Namen in Code oder Manifest, die sie verursachen."
+    },
+    {
+      "id": "show-only-this-and-changes",
+      "en": "Right-click a node and choose \"Show only this and changes\" to see only that node, or the selection it belongs to, and the changed nodes. \"Show all nodes\" brings the rest back.",
+      "de": "Rechtsklick auf einen Knoten und \"Show only this and changes\" zeigt nur diesen Knoten, oder die Auswahl, zu der er gehört, und die geänderten Knoten. \"Show all nodes\" holt den Rest zurück."
+    },
+    {
+      "id": "neovim",
+      "en": "Neovim is among the editors, opened in Windows Terminal, kitty, WezTerm or Konsole.",
+      "de": "Neovim steht unter den Editoren, geöffnet in Windows Terminal, kitty, WezTerm oder Konsole."
+    }
+  ],
+  "changed": [
+    {
+      "id": "faster-scan",
+      "en": "Scanning is about four times faster on large repositories, and the status line shows how long it took.",
+      "de": "Das Durchsuchen ist bei großen Repositorys etwa viermal so schnell, und die Statuszeile zeigt, wie lange es gedauert hat."
+    },
+    {
+      "id": "fewer-false-dependencies",
+      "en": "Code only depends on classes and methods of its own project or package and of those it references, so far fewer false dependencies show. Nodes that depend on each other sit side by side; while something is selected, lines not touching it fade.",
+      "de": "Code hängt nur noch von Klassen und Methoden des eigenen Projekts oder Pakets und der referenzierten ab, dadurch erscheinen weit weniger falsche Abhängigkeiten. Voneinander abhängige Knoten liegen nebeneinander; ist etwas ausgewählt, verblassen Linien, die es nicht berühren."
+    },
+    {
+      "id": "diff-panel",
+      "en": "The diff panel is open from the start, wider, follows changes live, and narrows to a file or folder chosen from a dropdown.",
+      "de": "Das Diff-Panel ist von Anfang an offen, breiter, folgt Änderungen live und lässt sich per Auswahlliste auf eine Datei oder einen Ordner eingrenzen."
     }
   ]
 }

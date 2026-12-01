@@ -1,17 +1,18 @@
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{CentralPanel, Panel, Ui, ViewportCommand};
 use use_cases::{
-    ChooseEditorUseCase, Diff, Editor, EditorSettings, Graph, OpenEditorUseCase, ProgramLauncher,
-    Repository, RingLayout, ShowGraphUseCase,
+    ChooseEditorUseCase, Diff, Editor, EditorSettings, ExportGraphUseCase, Graph,
+    OpenEditorUseCase, ProgramLauncher, Repository, RingLayout, ShowGraphUseCase,
 };
 
 use crate::ScanResult;
 use crate::change_feed::ChangeFeed;
-use crate::diff_panel::show_diff;
+use crate::diff_panel::DiffPanel;
 use crate::editor_window::EditorWindow;
+use crate::file_saver::FileSaver;
 use crate::graph_renderer::{GraphAction, GraphRenderer};
 use crate::top_bar::{TopBar, TopBarAction};
 
@@ -25,28 +26,33 @@ pub struct Services {
     pub changes: ChangeFeed,
     pub launcher: Rc<dyn ProgramLauncher>,
     pub editor_settings: Rc<dyn EditorSettings>,
+    pub file_saver: Rc<dyn FileSaver>,
 }
 
 pub struct MainWindow {
     repository: Repository,
     scan: Box<dyn Fn() -> Receiver<ScanResult>>,
-    scanning: Option<Receiver<ScanResult>>,
+    scanning: Option<(Receiver<ScanResult>, Instant)>,
+    scan_took: Option<Duration>,
     rescan_wanted: bool,
     changes: ChangeFeed,
     graph: GraphState,
     diff: Option<Diff>,
     diff_error: Option<String>,
     selected: Vec<usize>,
+    /// The nodes shown besides the changed ones; `None` shows all.
+    restriction: Option<Vec<usize>>,
     renderer: Option<GraphRenderer>,
-    /// The graph or diff changed since the renderer last got a view model.
+    /// The graph, diff or restriction changed since the renderer last got a view model.
     outdated: bool,
     show_graph: ShowGraphUseCase,
     open_editor: OpenEditorUseCase,
     choose_editor: ChooseEditorUseCase,
     editor: Editor,
     editor_window: EditorWindow,
+    file_saver: Rc<dyn FileSaver>,
     top_bar: TopBar,
-    diff_text: Option<String>,
+    diff_panel: DiffPanel,
     message: Option<String>,
 }
 
@@ -61,14 +67,16 @@ impl MainWindow {
         let choose_editor = ChooseEditorUseCase::new(services.editor_settings);
         Self {
             repository,
-            scanning: Some((services.scan)()),
+            scanning: Some(((services.scan)(), Instant::now())),
             scan: services.scan,
+            scan_took: None,
             rescan_wanted: false,
             changes: services.changes,
             graph: GraphState::Scanning,
             diff: None,
             diff_error: None,
             selected: Vec::new(),
+            restriction: None,
             renderer: None,
             outdated: true,
             show_graph: ShowGraphUseCase::new(Rc::new(RingLayout)),
@@ -76,8 +84,9 @@ impl MainWindow {
             editor: choose_editor.current(),
             choose_editor,
             editor_window: EditorWindow::default(),
+            file_saver: services.file_saver,
             top_bar: TopBar::default(),
-            diff_text: None,
+            diff_panel: DiffPanel::default(),
             message: None,
         }
     }
@@ -117,13 +126,13 @@ impl eframe::App for MainWindow {
 
 impl MainWindow {
     fn receive_scan(&mut self) {
-        let Some(result) = self
-            .scanning
-            .as_ref()
-            .and_then(|scanning| scanning.try_recv().ok())
-        else {
+        let Some((receiver, started)) = &self.scanning else {
             return;
         };
+        let Ok(result) = receiver.try_recv() else {
+            return;
+        };
+        self.scan_took = Some(started.elapsed());
         self.scanning = None;
         match result {
             Ok(graph) => self.replace_graph(graph),
@@ -134,15 +143,13 @@ impl MainWindow {
         }
     }
 
-    /// Keeps the selection on the nodes of the same names.
+    /// Selection, restriction and diff filter stay on the nodes of the same names.
     fn replace_graph(&mut self, graph: Graph) {
         if let GraphState::Done(old) = &self.graph {
-            let find = |node: usize| graph.node_named(&old.names_to(node));
-            self.selected = self
-                .selected
-                .iter()
-                .filter_map(|node| find(*node))
-                .collect();
+            let same = |nodes: &[usize]| same_nodes(old, &graph, nodes);
+            self.selected = same_nodes(old, &graph, &self.selected);
+            self.restriction = self.restriction.as_deref().map(same);
+            self.diff_panel.renumber(same);
         }
         self.graph = GraphState::Done(graph);
         self.outdated = true;
@@ -161,22 +168,27 @@ impl MainWindow {
                 Err(error) => self.diff_error = Some(error),
             }
             self.outdated = true;
+            self.diff_panel.refresh();
         }
     }
 
     fn rescan(&mut self) {
         match self.scanning {
             Some(_) => self.rescan_wanted = true,
-            None => self.scanning = Some((self.scan)()),
+            None => self.scanning = Some(((self.scan)(), Instant::now())),
         }
     }
 
     fn show_top_bar(&mut self, ui: &mut Ui) -> Vec<TopBarAction> {
         let path = self.zoom_path();
         let status = self.status();
-        let selected = self.selected.len();
+        let state = crate::top_bar::State {
+            selected: self.selected.len(),
+            restricted: self.restriction.is_some(),
+            diff_shown: self.diff_panel.open,
+        };
         Panel::top("top bar")
-            .show(ui, |ui| self.top_bar.show(ui, &path, &status, selected))
+            .show(ui, |ui| self.top_bar.show(ui, &path, &status, state))
             .inner
     }
 
@@ -196,9 +208,13 @@ impl MainWindow {
         if let Some(message) = self.message.as_ref().or(self.diff_error.as_ref()) {
             return message.clone();
         }
-        match &self.diff {
+        let changes = match &self.diff {
             Some(diff) => format!("{} changed files", diff.files.len()),
             None => "Looking for changes...".to_string(),
+        };
+        match self.scan_took {
+            Some(took) => format!("{changes} · scanned in {:.1} s", took.as_secs_f32()),
+            None => changes,
         }
     }
 
@@ -209,27 +225,33 @@ impl MainWindow {
                 // a send error only means the change feed is gone
                 let _ = self.changes.reference.send(reference);
             }
-            TopBarAction::ShowDiff => self.show_diff_of(self.selected.clone()),
+            TopBarAction::ShowDiff => self.diff_panel.show_nodes(self.selected.clone()),
+            TopBarAction::HideDiff => self.diff_panel.open = false,
+            TopBarAction::ShowAll => self.restrict(None),
             TopBarAction::ChooseEditor => self.editor_window.open(&self.editor),
+            TopBarAction::ExportGraph => self.export_graph(),
         }
     }
 
     fn show_diff_panel(&mut self, ui: &mut Ui) {
-        let Some(text) = &self.diff_text else {
+        if !self.diff_panel.open {
             return;
-        };
-        let close = Panel::right("diff")
-            .default_size(500.0)
-            .show(ui, |ui| show_diff(ui, text))
-            .inner;
-        if close {
-            self.diff_text = None;
         }
+        let graph = match &self.graph {
+            GraphState::Done(graph) => Some(graph),
+            _ => None,
+        };
+        let (diff_panel, diff) = (&mut self.diff_panel, self.diff.as_ref());
+        let width = ui.available_width() * 0.4;
+        Panel::right("diff")
+            .default_size(width)
+            .show(ui, |ui| diff_panel.show(ui, graph, diff));
     }
 
-    fn show_diff_of(&mut self, nodes: Vec<usize>) {
-        if let (GraphState::Done(graph), Some(diff)) = (&self.graph, &self.diff) {
-            self.diff_text = Some(diff.text_for(graph, &nodes));
+    fn export_graph(&mut self) {
+        if let GraphState::Done(graph) = &self.graph {
+            let json = ExportGraphUseCase.handle(graph);
+            self.message = self.file_saver.save("graph.json", &json).err();
         }
     }
 
@@ -244,9 +266,10 @@ impl MainWindow {
             return Vec::new();
         };
         if std::mem::take(&mut self.outdated) {
+            let diff = self.diff.clone().unwrap_or_default();
             let view_model = self
                 .show_graph
-                .handle(graph, &self.diff.clone().unwrap_or_default());
+                .handle(graph, &diff, self.restriction.as_deref());
             match &mut self.renderer {
                 Some(renderer) => renderer.replace(view_model),
                 None => self.renderer = Some(GraphRenderer::new(view_model)),
@@ -270,8 +293,22 @@ impl MainWindow {
             GraphAction::ClearSelection => self.selected.clear(),
             GraphAction::ZoomTo(node) => self.zoom_to(Some(node)),
             GraphAction::OpenEditor(node) => self.open_editor_at(node),
-            GraphAction::ShowDiff(node) => self.show_diff_of(vec![node]),
+            GraphAction::ShowDiff(node) => self.diff_panel.show_nodes(vec![node]),
+            GraphAction::RestrictTo(node) => self.restrict(Some(self.with_selected(node))),
         }
+    }
+
+    /// The node, and the selected nodes when it is one of them.
+    fn with_selected(&self, node: usize) -> Vec<usize> {
+        match self.selected.contains(&node) {
+            true => self.selected.clone(),
+            false => vec![node],
+        }
+    }
+
+    fn restrict(&mut self, nodes: Option<Vec<usize>>) {
+        self.restriction = nodes;
+        self.outdated = true;
     }
 
     fn zoom_to(&mut self, node: Option<usize>) {
@@ -291,6 +328,14 @@ impl MainWindow {
                 .err();
         }
     }
+}
+
+/// The nodes of `new` with the names of `nodes` in `old`.
+fn same_nodes(old: &Graph, new: &Graph, nodes: &[usize]) -> Vec<usize> {
+    nodes
+        .iter()
+        .filter_map(|node| new.node_named(&old.names_to(*node)))
+        .collect()
 }
 
 fn toggle(selected: &mut Vec<usize>, node: usize) {
@@ -351,8 +396,21 @@ mod tests {
     }
 
     /// The window and what it talks to; the scan delivers `graph` each time it starts.
+    #[derive(Default)]
+    struct SaverSpy(RefCell<Vec<(String, String)>>);
+
+    impl FileSaver for SaverSpy {
+        fn save(&self, suggested_name: &str, content: &str) -> Result<(), String> {
+            self.0
+                .borrow_mut()
+                .push((suggested_name.to_string(), content.to_string()));
+            Ok(())
+        }
+    }
+
     struct World {
         launcher: Rc<LauncherSpy>,
+        saver: Rc<SaverSpy>,
         settings: Rc<SettingsSpy>,
         scans: Rc<Cell<u32>>,
         diffs: Sender<Result<Diff, String>>,
@@ -366,6 +424,7 @@ mod tests {
         let counted = scans.clone();
         let world = World {
             launcher: Rc::default(),
+            saver: Rc::default(),
             settings: Rc::default(),
             scans,
             diffs,
@@ -386,6 +445,7 @@ mod tests {
             },
             launcher: world.launcher.clone(),
             editor_settings: world.settings.clone(),
+            file_saver: world.saver.clone(),
         };
         (
             MainWindow::new(Repository::new("/home/me/shop").unwrap(), services),
@@ -416,7 +476,9 @@ mod tests {
     const CHANGE: &str = "diff --git a/shop/Cart.cs b/shop/Cart.cs\n--- a/shop/Cart.cs\n+++ b/shop/Cart.cs\n@@ -2 +2 @@\n-old\n+new\n";
 
     fn harness(window: MainWindow) -> Harness<'static, MainWindow> {
-        let mut harness = Harness::new_eframe(|_cc| window);
+        let mut harness = Harness::builder()
+            .with_size(eframe::egui::vec2(1000.0, 700.0))
+            .build_eframe(|_cc| window);
         harness.run_steps(2);
         harness
     }
@@ -502,16 +564,67 @@ mod tests {
     }
 
     #[test]
-    fn a_change_shows_in_the_status_and_its_diff_on_request() {
+    fn a_change_shows_in_the_status_and_in_the_diff_panel_from_the_start() {
         let (window, world) = window(|| Some(Ok(shop())));
         world.diffs.send(Ok(Diff::parse(CHANGE))).unwrap();
-        let mut harness = harness(window);
 
-        assert!(harness.query_by_label("1 changed files").is_some());
-        harness.get_by_label("Show diff").click();
+        let harness = harness(window);
+
+        assert!(
+            harness
+                .query_by_label_contains("1 changed files · scanned in")
+                .is_some()
+        );
+        assert!(harness.query_by_label("+new").is_some());
+    }
+
+    const TWO_CHANGES: &str = "diff --git a/shop/Cart.cs b/shop/Cart.cs\n--- a/shop/Cart.cs\n+++ b/shop/Cart.cs\n@@ -2 +2 @@\n-old\n+new\ndiff --git a/tools/x.cs b/tools/x.cs\n--- a/tools/x.cs\n+++ b/tools/x.cs\n@@ -1 +1 @@\n-a\n+b\n";
+
+    #[test]
+    fn the_diff_panel_narrows_to_the_chosen_file_or_folder() {
+        let (window, world) = window(|| Some(Ok(shop())));
+        world.diffs.send(Ok(Diff::parse(TWO_CHANGES))).unwrap();
+        let mut harness = harness(window);
+        assert!(harness.query_by_label("+b").is_some());
+
+        harness
+            .get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "File or folder")
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("tools").click();
         harness.run_steps(2);
 
-        assert!(harness.query_by_label("+new").is_some());
+        assert!(harness.query_by_label("+b").is_some());
+        assert!(harness.query_by_label("+new").is_none());
+    }
+
+    #[test]
+    fn export_graph_saves_the_graph_as_json() {
+        let (window, world) = window(|| Some(Ok(shop())));
+        let mut harness = harness(window);
+
+        harness.get_by_label("Export graph...").click();
+        harness.run_steps(2);
+
+        let saved = world.saver.0.borrow();
+        assert_eq!(saved[0].0, "graph.json");
+        assert!(saved[0].1.contains("\"path\": \"shop › Cart.cs\""));
+    }
+
+    #[test]
+    fn show_only_this_and_changes_hides_the_other_nodes_until_show_all_nodes() {
+        let (window, _world) = window(|| Some(Ok(shop())));
+        let mut harness = harness(window);
+
+        harness.get_by_label("shop").click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Show only this and changes").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("billing").is_none());
+
+        harness.get_by_label("Show all nodes").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("billing").is_some());
     }
 
     #[test]

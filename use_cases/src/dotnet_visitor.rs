@@ -67,9 +67,12 @@ impl Visitor for DotNetVisitor {
 
     fn graph(mut self) -> Graph {
         let solution_of = self.add_solution_nodes();
-        let owners: Vec<Owner> = std::mem::take(&mut self.projects)
+        let projects = std::mem::take(&mut self.projects);
+        let references = referenced_projects(&projects);
+        let owners: Vec<Owner> = projects
             .into_iter()
-            .map(|project| self.add_project_node(project, &solution_of))
+            .zip(references)
+            .map(|(project, references)| self.add_project_node(project, references, &solution_of))
             .collect();
         add_source_trees(
             &mut self.builder,
@@ -131,6 +134,7 @@ impl DotNetVisitor {
     fn add_project_node(
         &mut self,
         project: Project,
+        references: Vec<usize>,
         solution_of: &HashMap<String, usize>,
     ) -> Owner {
         let node = match solution_of.get(&project.path) {
@@ -145,12 +149,31 @@ impl DotNetVisitor {
         Owner {
             node,
             folder: project.folder,
+            references,
         }
     }
 
     fn folder_name(&self) -> String {
         self.folder_path.last().cloned().unwrap_or_default()
     }
+}
+
+/// Per project, the projects of the repository it references, as indexes into `projects`.
+fn referenced_projects(projects: &[Project]) -> Vec<Vec<usize>> {
+    let index: HashMap<&str, usize> = projects
+        .iter()
+        .enumerate()
+        .map(|(index, project)| (project.path.as_str(), index))
+        .collect();
+    projects
+        .iter()
+        .map(|project| {
+            let references = project.references.iter();
+            references
+                .filter_map(|path| index.get(path.as_str()).copied())
+                .collect()
+        })
+        .collect()
 }
 
 /// C# and C++ code, managed or native; F# and Visual Basic files are not read yet.
@@ -358,5 +381,38 @@ EndProject
 
         // the project reference, the use of Invoice, and the call of Charge
         assert_eq!(top_level_dependencies(&graph), vec![(0, 1, 3)]);
+    }
+
+    #[test]
+    fn a_class_of_a_project_that_is_not_referenced_gives_no_dependency() {
+        let root = StubDirectory::new("repo")
+            .with_directory(
+                StubDirectory::new("Shop")
+                    .with_file("Shop.csproj", &project(&[]))
+                    .with_file("Cart.cs", "public class Cart { Invoice invoice; }\n"),
+            )
+            .with_directory(
+                StubDirectory::new("Billing")
+                    .with_file("Billing.csproj", &project(&[]))
+                    .with_file("Invoice.cs", "public class Invoice { }\n"),
+            );
+
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![]);
+    }
+
+    #[test]
+    fn a_member_access_does_not_use_a_class_of_the_same_name() {
+        let root = StubDirectory::new("Shop")
+            .with_file("Shop.csproj", &project(&[]))
+            .with_file("Status.cs", "public enum Status { Open }\n")
+            .with_file(
+                "Cart.cs",
+                "public class Cart { int Count() { return order.Status; } }\n",
+            );
+
+        let graph = graph_of(&root);
+        let files = graph.children_of(Some(0));
+
+        assert_eq!(graph.dependencies_between(&files), vec![]);
     }
 }

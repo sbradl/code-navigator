@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::io;
 
 use crate::source_tree::relative;
-use crate::visitor::follow;
-use crate::{Dependency, Directory, File, Graph, Node, Visitor};
+use crate::visitor::{follow, is_left_out};
+use crate::{Directory, File, Graph, Node, Visitor};
 
 #[derive(Default)]
 pub struct RustVisitor {
@@ -111,7 +111,7 @@ impl RustVisitor {
                 .crate_in(&path_dependency.target_folder)
                 .filter(|target| *target != path_dependency.source)
             {
-                add_path_dependency(&mut self.nodes[path_dependency.source], target);
+                self.nodes[path_dependency.source].depend_on(target, "path in Cargo.toml");
             }
         }
     }
@@ -140,7 +140,9 @@ impl RustVisitor {
 
     fn visit_subdirectories(&mut self, directory: &dyn Directory) -> io::Result<()> {
         for subdirectory in directory.directories()? {
-            self.visit_directory(subdirectory.as_ref());
+            if !is_left_out(&subdirectory.name()) {
+                self.visit_directory(subdirectory.as_ref());
+            }
         }
         Ok(())
     }
@@ -199,18 +201,6 @@ fn matches_member(member: &str, path_in_workspace: &str) -> bool {
     };
     glob::Pattern::new(member)
         .is_ok_and(|pattern| pattern.matches_with(path_in_workspace, one_level))
-}
-
-/// All path dependencies from one node to the same target add up into one dependency.
-fn add_path_dependency(source: &mut Node, target: usize) {
-    match source
-        .dependencies
-        .iter_mut()
-        .find(|dependency| dependency.target == target)
-    {
-        Some(dependency) => dependency.count += 1,
-        None => source.dependencies.push(Dependency { target, count: 1 }),
-    }
 }
 
 fn manifest_of(directory: &dyn Directory) -> io::Result<Option<Box<dyn File>>> {
@@ -442,11 +432,33 @@ mod tests {
         );
     }
 
-    /// Without folders, which only `a_node_knows_the_folder_of_its_crate_or_workspace` checks.
+    /// Without folders and reasons, which only their own tests check.
     fn graph_of(root: &StubDirectory) -> Graph {
         let mut graph = graph_with_folders_of(root);
-        graph.nodes.iter_mut().for_each(|node| node.folder = None);
+        for node in &mut graph.nodes {
+            node.folder = None;
+            node.dependencies
+                .iter_mut()
+                .for_each(|dependency| dependency.reasons.clear());
+        }
         graph
+    }
+
+    #[test]
+    fn a_path_dependency_names_cargo_toml_as_its_reason() {
+        let root = StubDirectory::new("my-repo")
+            .with_directory(
+                StubDirectory::new("billing")
+                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
+            )
+            .with_directory(StubDirectory::new("shop").with_file(
+                "Cargo.toml",
+                "[package]\nname = \"shop\"\n\n[dependencies]\nbilling = { path = \"../billing\" }\n",
+            ));
+
+        let shop = &graph_with_folders_of(&root).nodes[1];
+
+        assert_eq!(shop.dependencies[0].reasons, vec!["path in Cargo.toml"]);
     }
 
     fn graph_with_folders_of(root: &StubDirectory) -> Graph {
@@ -570,7 +582,8 @@ mod tests {
             shop.dependencies,
             vec![Dependency {
                 target: 0,
-                count: 1
+                count: 1,
+                ..Dependency::default()
             }]
         );
     }
@@ -593,7 +606,8 @@ mod tests {
             shop.dependencies,
             vec![Dependency {
                 target: 0,
-                count: 1
+                count: 1,
+                ..Dependency::default()
             }]
         );
     }
@@ -616,7 +630,8 @@ mod tests {
             shop.dependencies,
             vec![Dependency {
                 target: 0,
-                count: 1
+                count: 1,
+                ..Dependency::default()
             }]
         );
     }
@@ -639,7 +654,8 @@ mod tests {
             shop.dependencies,
             vec![Dependency {
                 target: 0,
-                count: 1
+                count: 1,
+                ..Dependency::default()
             }]
         );
     }
@@ -662,7 +678,8 @@ mod tests {
             shop.dependencies,
             vec![Dependency {
                 target: 0,
-                count: 1
+                count: 1,
+                ..Dependency::default()
             }]
         );
     }
@@ -686,7 +703,8 @@ mod tests {
             shop.dependencies,
             vec![Dependency {
                 target: 0,
-                count: 1
+                count: 1,
+                ..Dependency::default()
             }]
         );
     }
@@ -709,7 +727,8 @@ mod tests {
             shop.dependencies,
             vec![Dependency {
                 target: 0,
-                count: 2
+                count: 2,
+                ..Dependency::default()
             }]
         );
     }
@@ -780,7 +799,8 @@ mod tests {
             shop.dependencies,
             vec![Dependency {
                 target: 1,
-                count: 1
+                count: 1,
+                ..Dependency::default()
             }]
         );
     }
@@ -831,7 +851,8 @@ mod tests {
             shop.dependencies,
             vec![Dependency {
                 target: 1,
-                count: 2
+                count: 2,
+                ..Dependency::default()
             }]
         );
     }
@@ -876,7 +897,8 @@ mod tests {
             tools.dependencies,
             vec![Dependency {
                 target: 0,
-                count: 1
+                count: 1,
+                ..Dependency::default()
             }]
         );
     }
@@ -907,7 +929,8 @@ mod tests {
             shop.dependencies,
             vec![Dependency {
                 target: 1,
-                count: 1
+                count: 1,
+                ..Dependency::default()
             }]
         );
     }
@@ -931,7 +954,8 @@ mod tests {
             shop.dependencies,
             vec![Dependency {
                 target: 1,
-                count: 1
+                count: 1,
+                ..Dependency::default()
             }]
         );
     }
@@ -954,7 +978,8 @@ mod tests {
             tools.dependencies,
             vec![Dependency {
                 target: 0,
-                count: 1
+                count: 1,
+                ..Dependency::default()
             }]
         );
     }

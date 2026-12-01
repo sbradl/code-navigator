@@ -61,6 +61,7 @@ impl Graph {
 
     /// The dependencies between `nodes` as (from, to, count) indexes into `nodes`:
     /// every dependency of a node beneath one of them counts for that one.
+    /// None of `nodes` may sit beneath another.
     pub fn dependencies_between(&self, nodes: &[usize]) -> Vec<(usize, usize, usize)> {
         let index: HashMap<usize, usize> = nodes
             .iter()
@@ -68,10 +69,19 @@ impl Graph {
             .map(|(index, node)| (*node, index))
             .collect();
         let mut counts = BTreeMap::new();
-        for (from, node) in nodes.iter().enumerate() {
-            for (target, count) in self.dependencies_beneath(*node) {
-                match self.shown_as(target, &index) {
-                    Some(to) if to != from => *counts.entry((from, to)).or_default() += count,
+        for node in self
+            .nodes
+            .iter()
+            .filter(|node| !node.dependencies.is_empty())
+        {
+            let Some(from) = self.shown_as(node.id, &index) else {
+                continue;
+            };
+            for dependency in &node.dependencies {
+                match self.shown_as(dependency.target, &index) {
+                    Some(to) if to != from => {
+                        *counts.entry((from, to)).or_default() += dependency.count
+                    }
                     _ => {}
                 }
             }
@@ -80,6 +90,31 @@ impl Graph {
             .into_iter()
             .map(|((from, to), count)| (from, to, count))
             .collect()
+    }
+
+    /// Per parent (`None` for the top level), the dependencies between its children,
+    /// as (from, to, count) node ids, counting every dependency beneath them.
+    pub fn dependencies_between_siblings(
+        &self,
+    ) -> HashMap<Option<usize>, Vec<(usize, usize, usize)>> {
+        let mut counts: HashMap<(Option<usize>, usize, usize), usize> = HashMap::new();
+        for node in self
+            .nodes
+            .iter()
+            .filter(|node| !node.dependencies.is_empty())
+        {
+            let path = self.path_to(node.id);
+            for dependency in &node.dependencies {
+                if let Some(siblings) = siblings_apart(&path, &self.path_to(dependency.target)) {
+                    *counts.entry(siblings).or_default() += dependency.count;
+                }
+            }
+        }
+        let mut by_parent: HashMap<Option<usize>, Vec<(usize, usize, usize)>> = HashMap::new();
+        for ((parent, from, to), count) in counts {
+            by_parent.entry(parent).or_default().push((from, to, count));
+        }
+        by_parent
     }
 
     /// Per node id: true when the node or a node beneath it holds a change.
@@ -110,24 +145,16 @@ impl Graph {
             .find(|child| self.nodes[*child].name == name)
     }
 
-    fn dependencies_beneath(&self, node: usize) -> Vec<(usize, usize)> {
-        let own = self.nodes[node]
-            .dependencies
-            .iter()
-            .map(|dependency| (dependency.target, dependency.count));
-        let children = self.nodes[node]
-            .children
-            .iter()
-            .flat_map(|child| self.dependencies_beneath(*child));
-        own.chain(children).collect()
-    }
-
     /// The index of the shown node that `node` is, or sits beneath.
     fn shown_as(&self, node: usize, index: &HashMap<usize, usize>) -> Option<usize> {
-        self.path_to(node)
-            .iter()
-            .rev()
-            .find_map(|id| index.get(id).copied())
+        let mut current = Some(node);
+        while let Some(node) = current {
+            if let Some(shown) = index.get(&node) {
+                return Some(*shown);
+            }
+            current = self.nodes[node].parent;
+        }
+        None
     }
 
     fn add(&mut self, graph: Graph) {
@@ -166,6 +193,15 @@ impl Graph {
     }
 }
 
+/// Where two paths from the top level part: the parent and the two children
+/// leading to either end. `None` when one path holds the other.
+fn siblings_apart(from: &[usize], to: &[usize]) -> Option<(Option<usize>, usize, usize)> {
+    let shared = from.iter().zip(to).take_while(|(a, b)| a == b).count();
+    let (from_child, to_child) = (*from.get(shared)?, *to.get(shared)?);
+    let parent = shared.checked_sub(1).map(|last| from[last]);
+    Some((parent, from_child, to_child))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +231,7 @@ mod tests {
                     vec![Dependency {
                         target: 1,
                         count: 1,
+                        ..Dependency::default()
                     }],
                 ),
                 node(1, "ui", None, vec![]),
@@ -211,7 +248,8 @@ mod tests {
                     None,
                     vec![Dependency {
                         target: 2,
-                        count: 1
+                        count: 1,
+                        ..Dependency::default()
                     }]
                 ),
                 node(2, "ui", None, vec![]),
@@ -244,10 +282,12 @@ mod tests {
                         Dependency {
                             target: 2,
                             count: 2,
+                            ..Dependency::default()
                         },
                         Dependency {
                             target: 5,
                             count: 1,
+                            ..Dependency::default()
                         },
                     ],
                 ),
@@ -297,5 +337,13 @@ mod tests {
             graph.changed(&diff),
             vec![true, true, true, false, false, false]
         );
+    }
+
+    #[test]
+    fn dependencies_between_siblings_count_for_the_children_where_the_paths_part() {
+        let siblings = tree().dependencies_between_siblings();
+
+        assert_eq!(siblings[&Some(0)], vec![(3, 1, 2)]);
+        assert_eq!(siblings[&None], vec![(0, 5, 1)]);
     }
 }

@@ -5,6 +5,8 @@ use eframe::egui::{
 use use_cases::{DependencyViewModel, GraphViewModel, NodeViewModel};
 
 const LINE_COLOR: Color32 = Color32::from_gray(140);
+/// Lines that do not touch the selection, while there is one.
+const FADED_LINE_COLOR: Color32 = Color32::from_rgba_premultiplied(30, 30, 30, 30);
 const SELECTION_COLOR: Color32 = Color32::from_rgb(240, 220, 80);
 const ARROW_LENGTH: f32 = 10.0;
 /// On screen, a node opens to show its children between these radii, fading from filled to outlined.
@@ -18,9 +20,14 @@ const WHEEL_ZOOM: f32 = 0.0015;
 /// What the developer did with the graph.
 #[derive(Debug, PartialEq)]
 pub enum GraphAction {
-    Select { node: usize, adding: bool },
+    Select {
+        node: usize,
+        adding: bool,
+    },
     ClearSelection,
     ZoomTo(usize),
+    /// Show only this node, or the selection it belongs to, and the changes.
+    RestrictTo(usize),
     OpenEditor(usize),
     ShowDiff(usize),
 }
@@ -222,8 +229,14 @@ impl GraphRenderer {
             );
             actions.extend(node_actions(&response, view_model));
         }
+        let focus = self.beneath(selected);
         for line in &self.lines.1 {
-            self.draw_line(&painter, line, camera, area);
+            let touches_focus = focus.contains(&line.from) || focus.contains(&line.to);
+            let colour = match focus.is_empty() || touches_focus {
+                true => LINE_COLOR,
+                false => FADED_LINE_COLOR,
+            };
+            self.draw_line(&painter, line, camera, area, colour);
         }
         for node in &frame.shown {
             let view_model = &self.view_model.nodes[*node];
@@ -239,6 +252,18 @@ impl GraphRenderer {
             }
         }
         actions
+    }
+
+    /// `nodes` and every node inside them.
+    fn beneath(&self, nodes: &[usize]) -> std::collections::HashSet<usize> {
+        let mut found = std::collections::HashSet::new();
+        let mut waiting = nodes.to_vec();
+        while let Some(node) = waiting.pop() {
+            if found.insert(node) {
+                waiting.extend(&self.view_model.nodes[node].children);
+            }
+        }
+        found
     }
 
     fn incoming(&self, node: usize) -> usize {
@@ -258,6 +283,7 @@ impl GraphRenderer {
         line: &DependencyViewModel,
         camera: Camera,
         area: Rect,
+        colour: Color32,
     ) {
         let (from, to) = (
             &self.view_model.nodes[line.from],
@@ -271,12 +297,12 @@ impl GraphRenderer {
         let beside = direction.rot90() * 3.0;
         let start = start + direction * from.radius * camera.scale + beside;
         let end = end - direction * to.radius * camera.scale + beside;
-        painter.line_segment([start, end], Stroke::new(line.width, LINE_COLOR));
+        painter.line_segment([start, end], Stroke::new(line.width, colour));
         let back = end - direction * ARROW_LENGTH;
         let side = direction.rot90() * (ARROW_LENGTH / 2.0 + line.width);
         painter.add(Shape::convex_polygon(
             vec![end, back + side, back - side],
-            LINE_COLOR,
+            colour,
             Stroke::NONE,
         ));
         if line.count > 1 {
@@ -286,7 +312,7 @@ impl GraphRenderer {
                 Align2::CENTER_CENTER,
                 line.count.to_string(),
                 FontId::proportional(12.0),
-                LINE_COLOR,
+                colour,
             );
         }
     }
@@ -437,6 +463,9 @@ fn menu(ui: &mut Ui, node: &NodeViewModel) -> Option<GraphAction> {
     let mut chosen = None;
     if !node.children.is_empty() && ui.button("Zoom to").clicked() {
         chosen = Some(GraphAction::ZoomTo(node.id));
+    }
+    if ui.button("Show only this and changes").clicked() {
+        chosen = Some(GraphAction::RestrictTo(node.id));
     }
     if node.detail.is_some() && ui.button("Open in editor").clicked() {
         chosen = Some(GraphAction::OpenEditor(node.id));

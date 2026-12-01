@@ -7,7 +7,19 @@ pub enum TopBarAction {
     ZoomTo(Option<usize>),
     Compare(ReferenceCommit),
     ShowDiff,
+    HideDiff,
+    /// End a restriction to some nodes.
+    ShowAll,
     ChooseEditor,
+    ExportGraph,
+}
+
+/// What the buttons depend on.
+#[derive(Clone, Copy)]
+pub struct State {
+    pub selected: usize,
+    pub restricted: bool,
+    pub diff_shown: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -39,22 +51,13 @@ impl TopBar {
         ui: &mut Ui,
         path: &[(usize, String)],
         status: &str,
-        selected: usize,
+        state: State,
     ) -> Vec<TopBarAction> {
         let mut actions = Vec::new();
         ui.horizontal(|ui| show_path(ui, path, &mut actions));
         ui.horizontal(|ui| {
             actions.extend(self.show_reference_commit(ui));
-            let diff_button = match selected {
-                0 => "Show diff".to_string(),
-                count => format!("Show diff of {count} selected"),
-            };
-            if ui.button(diff_button).clicked() {
-                actions.push(TopBarAction::ShowDiff);
-            }
-            if ui.button("Editor...").clicked() {
-                actions.push(TopBarAction::ChooseEditor);
-            }
+            actions.extend(show_buttons(ui, state));
             ui.label(status);
         });
         actions
@@ -96,6 +99,28 @@ impl TopBar {
             .filter(|_| apply.clicked());
         commit.map(TopBarAction::Compare)
     }
+}
+
+fn show_buttons(ui: &mut Ui, state: State) -> Vec<TopBarAction> {
+    let diff_button = match (state.diff_shown, state.selected) {
+        (true, 0) => ("Hide diff".to_string(), TopBarAction::HideDiff),
+        (false, 0) => ("Show diff".to_string(), TopBarAction::ShowDiff),
+        (_, count) => (
+            format!("Show diff of {count} selected"),
+            TopBarAction::ShowDiff,
+        ),
+    };
+    let mut buttons = vec![diff_button];
+    if state.restricted {
+        buttons.push(("Show all nodes".to_string(), TopBarAction::ShowAll));
+    }
+    buttons.push(("Editor...".to_string(), TopBarAction::ChooseEditor));
+    buttons.push(("Export graph...".to_string(), TopBarAction::ExportGraph));
+    buttons
+        .into_iter()
+        .filter(|(label, _)| ui.button(label).clicked())
+        .map(|(_, action)| action)
+        .collect()
 }
 
 fn show_path(ui: &mut Ui, path: &[(usize, String)], actions: &mut Vec<TopBarAction>) {

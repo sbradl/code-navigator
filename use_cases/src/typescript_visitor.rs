@@ -64,7 +64,7 @@ impl Visitor for TypeScriptVisitor {
             .map(|package| (package, self.builder.add_node(package.name.clone())))
             .collect();
         let mut owners = Vec::new();
-        for package in &packages {
+        for (package, references) in packages.iter().zip(referenced_packages(&packages)) {
             let node = match workspace_of(package, &workspaces) {
                 Some(workspace) if package.workspaces.is_empty() => {
                     self.builder.add_child(workspace, package.name.clone())
@@ -77,6 +77,7 @@ impl Visitor for TypeScriptVisitor {
             owners.push(Owner {
                 node,
                 folder: package.folder.clone(),
+                references,
             });
         }
         add_source_trees(
@@ -121,6 +122,23 @@ impl TypeScriptVisitor {
     fn folder_name(&self) -> String {
         self.folder_path.last().cloned().unwrap_or_default()
     }
+}
+
+/// Per package, the packages of the repository it lists, as indexes into `packages`.
+fn referenced_packages(packages: &[Package]) -> Vec<Vec<usize>> {
+    let mut index = std::collections::HashMap::new();
+    for (position, package) in packages.iter().enumerate() {
+        index.entry(package.name.as_str()).or_insert(position);
+    }
+    packages
+        .iter()
+        .map(|package| {
+            let names = package.dependencies.iter();
+            names
+                .filter_map(|name| index.get(name.as_str()).copied())
+                .collect()
+        })
+        .collect()
 }
 
 /// The node of the first workspace that is the package itself or matches it.

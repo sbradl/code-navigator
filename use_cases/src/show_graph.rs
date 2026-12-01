@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::connected_order::connected_order;
 use crate::{DependencyViewModel, Diff, Graph, GraphLayout, GraphViewModel, Node, NodeViewModel};
 
 const NODE_RADIUS: f32 = 50.0;
@@ -7,8 +9,10 @@ const NORMAL_COLOR: [u8; 3] = [40, 90, 60];
 const CHANGED_COLOR: [u8; 3] = [200, 120, 20];
 const ERROR_COLOR: [u8; 3] = [200, 40, 40];
 
-/// The whole graph laid out, children inside their parent, changed nodes
-/// highlighted; top-level nodes with many incoming dependencies are larger.
+/// The whole graph laid out, children inside their parent and nodes that depend
+/// on each other side by side; changed nodes highlighted; top-level nodes with
+/// many incoming dependencies larger. Restricted to some nodes, only those, the
+/// nodes above them and the changed nodes show.
 pub struct ShowGraphUseCase {
     layout: Rc<dyn GraphLayout>,
 }
@@ -18,19 +22,32 @@ impl ShowGraphUseCase {
         Self { layout }
     }
 
-    pub fn handle(&self, graph: &Graph, diff: &Diff) -> GraphViewModel {
+    /// `restriction`: the nodes to show besides the changed ones; `None` shows all.
+    pub fn handle(
+        &self,
+        graph: &Graph,
+        diff: &Diff,
+        restriction: Option<&[usize]>,
+    ) -> GraphViewModel {
         let changed = graph.changed(diff);
+        let shown = shown_nodes(graph, &changed, restriction);
         let mut nodes: Vec<NodeViewModel> = graph
             .nodes
             .iter()
-            .map(|node| node_view_model(node, changed[node.id]))
+            .map(|node| node_view_model(node, changed[node.id], &shown))
             .collect();
-        let top_level = graph.children_of(None);
-        let radii = top_level_radii(graph, &top_level);
+        let siblings = graph.dependencies_between_siblings();
+        let top_level: Vec<usize> = graph
+            .children_of(None)
+            .into_iter()
+            .filter(|node| shown[*node])
+            .collect();
+        let top_level = connected_order(&top_level, ties(&siblings, None));
+        let radii = top_level_radii(&top_level, ties(&siblings, None));
         for ((node, radius), (x, y)) in top_level.iter().zip(&radii).zip(self.layout.place(&radii))
         {
             (nodes[*node].x, nodes[*node].y, nodes[*node].radius) = (x, y, *radius);
-            self.place_children(&mut nodes, *node);
+            self.place_children(&mut nodes, *node, &siblings);
         }
         GraphViewModel { nodes, top_level }
     }
@@ -44,26 +61,62 @@ impl ShowGraphUseCase {
             .collect()
     }
 
-    fn place_children(&self, nodes: &mut [NodeViewModel], parent: usize) {
+    fn place_children(&self, nodes: &mut [NodeViewModel], parent: usize, siblings: &Siblings) {
         let (x, y, radius) = (nodes[parent].x, nodes[parent].y, nodes[parent].radius);
-        let children = nodes[parent].children.clone();
+        let children = connected_order(&nodes[parent].children, ties(siblings, Some(parent)));
+        nodes[parent].children = children.clone();
         let (child_radius, offsets) = self.layout.place_inside(children.len(), radius);
         for (child, (dx, dy)) in children.into_iter().zip(offsets) {
             (nodes[child].x, nodes[child].y, nodes[child].radius) = (x + dx, y + dy, child_radius);
-            self.place_children(nodes, child);
+            self.place_children(nodes, child, siblings);
         }
     }
 }
 
-fn top_level_radii(graph: &Graph, top_level: &[usize]) -> Vec<f32> {
-    let mut incoming = vec![0; top_level.len()];
-    for (_, to, count) in graph.dependencies_between(top_level) {
-        incoming[to] += count;
-    }
-    incoming.into_iter().map(radius_for).collect()
+/// Per parent, `None` for the top level, the dependencies between its children.
+type Siblings = HashMap<Option<usize>, Vec<(usize, usize, usize)>>;
+
+fn ties(siblings: &Siblings, parent: Option<usize>) -> &[(usize, usize, usize)] {
+    siblings.get(&parent).map_or(&[], Vec::as_slice)
 }
 
-fn node_view_model(node: &Node, changed: bool) -> NodeViewModel {
+/// Per node id; a restriction keeps its nodes, everything beneath and above them, and the changed nodes.
+fn shown_nodes(graph: &Graph, changed: &[bool], restriction: Option<&[usize]>) -> Vec<bool> {
+    let Some(restriction) = restriction else {
+        return vec![true; graph.nodes.len()];
+    };
+    let mut shown = changed.to_vec();
+    for node in restriction {
+        graph
+            .path_to(*node)
+            .into_iter()
+            .for_each(|above| shown[above] = true);
+        show_beneath(graph, *node, &mut shown);
+    }
+    shown
+}
+
+fn show_beneath(graph: &Graph, node: usize, shown: &mut [bool]) {
+    shown[node] = true;
+    for child in &graph.nodes[node].children {
+        show_beneath(graph, *child, shown);
+    }
+}
+
+fn top_level_radii(top_level: &[usize], ties: &[(usize, usize, usize)]) -> Vec<f32> {
+    top_level
+        .iter()
+        .map(|node| {
+            ties.iter()
+                .filter(|(_, to, _)| to == node)
+                .map(|(_, _, count)| count)
+                .sum()
+        })
+        .map(radius_for)
+        .collect()
+}
+
+fn node_view_model(node: &Node, changed: bool, shown: &[bool]) -> NodeViewModel {
     NodeViewModel {
         id: node.id,
         name: node.name.clone(),
@@ -73,7 +126,12 @@ fn node_view_model(node: &Node, changed: bool) -> NodeViewModel {
             .map(|location| format!("{}:{}", location.file, location.line)),
         color: color_of(node, changed),
         error: node.error.clone(),
-        children: node.children.clone(),
+        children: node
+            .children
+            .iter()
+            .copied()
+            .filter(|child| shown[*child])
+            .collect(),
         changed,
         ..NodeViewModel::default()
     }
@@ -119,6 +177,7 @@ mod tests {
         graph.nodes[2].dependencies.push(Dependency {
             target: 1,
             count: 3,
+            ..Dependency::default()
         });
         graph.nodes[0].children.push(2);
         graph.nodes[2].parent = Some(0);
@@ -135,8 +194,27 @@ mod tests {
     }
 
     #[test]
+    fn a_restriction_shows_its_node_with_everything_beneath_and_the_changed_nodes() {
+        let mut graph = graph();
+        graph.nodes.push(Node {
+            id: 3,
+            name: "tools".to_string(),
+            folder: Some("tools".to_string()),
+            ..Node::default()
+        });
+        let diff = Diff::parse(
+            "diff --git a/tools/a.cs b/tools/a.cs\n+++ b/tools/a.cs\n@@ -2 +2 @@\n-a\n+b\n",
+        );
+
+        let view_model = use_case().handle(&graph, &diff, Some(&[0]));
+
+        assert_eq!(view_model.top_level, vec![0, 3]);
+        assert_eq!(view_model.nodes[0].children, vec![2]);
+    }
+
+    #[test]
     fn children_sit_inside_their_parent_with_their_source_location() {
-        let view_model = use_case().handle(&graph(), &Diff::default());
+        let view_model = use_case().handle(&graph(), &Diff::default(), None);
         let (shop, cart) = (&view_model.nodes[0], &view_model.nodes[2]);
 
         assert_eq!(view_model.top_level, vec![0, 1]);
@@ -146,7 +224,7 @@ mod tests {
 
     #[test]
     fn a_top_level_node_with_incoming_dependencies_is_larger() {
-        let nodes = use_case().handle(&graph(), &Diff::default()).nodes;
+        let nodes = use_case().handle(&graph(), &Diff::default(), None).nodes;
 
         assert!(nodes[1].radius > nodes[0].radius);
     }
@@ -174,7 +252,7 @@ mod tests {
             "diff --git a/shop/Cart.cs b/shop/Cart.cs\n+++ b/shop/Cart.cs\n@@ -2 +2 @@\n-a\n+b\n",
         );
 
-        let nodes = use_case().handle(&graph(), &diff).nodes;
+        let nodes = use_case().handle(&graph(), &diff, None).nodes;
 
         assert!(nodes[0].changed && nodes[2].changed);
         assert_eq!(nodes[0].color, CHANGED_COLOR);

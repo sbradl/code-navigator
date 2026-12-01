@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::thread;
 
 use crate::SourceLocation;
 use crate::graph_builder::GraphBuilder;
@@ -16,12 +17,15 @@ pub(crate) struct SourceFile {
 pub(crate) struct Owner {
     pub node: usize,
     pub folder: Vec<String>,
+    /// The owners it lists in its manifest, by index; their code is the only other code it can use.
+    pub references: Vec<usize>,
 }
 
 /// Adds every file beneath the owner whose folder holds it most closely, with
 /// the folders between, and the classes, functions and methods in the file.
-/// Names used in the code lead to classes, and calls to methods; the owner's
-/// own ones win, and a method name found twice leads nowhere.
+/// Names used in the code lead to classes, and calls to functions and methods,
+/// of the owner itself or of the owners it references, directly or through
+/// others; the owner's own come first, and a call that could mean two methods counts for none.
 pub(crate) fn add_source_trees(
     builder: &mut GraphBuilder,
     owners: &[Owner],
@@ -30,19 +34,67 @@ pub(crate) fn add_source_trees(
     let mut tree = SourceTree {
         builder,
         folders: HashMap::new(),
+        names: vec![Names::default(); owners.len()],
+        uses: Vec::new(),
     };
-    for file in files {
-        if let Some(owner) = closest_owner(owners, &file.folder) {
-            tree.add_file(owner, file);
-        }
+    let owned: Vec<(usize, SourceFile)> = files
+        .into_iter()
+        .filter_map(|file| Some((closest_owner(owners, &file.folder)?, file)))
+        .collect();
+    for (owner, (file, declarations)) in parsed(owned) {
+        tree.add_file(owners, owner, file, declarations);
     }
+    tree.resolve(owners);
 }
 
-fn closest_owner<'a>(owners: &'a [Owner], folder: &[String]) -> Option<&'a Owner> {
-    owners
-        .iter()
-        .filter(|owner| folder.starts_with(&owner.folder))
-        .max_by_key(|owner| owner.folder.len())
+/// Parsing takes most of a scan, so every processor core parses its share of the files.
+fn parsed<T: Send>(files: Vec<(T, SourceFile)>) -> Vec<(T, (SourceFile, Vec<Declaration>))> {
+    let cores = thread::available_parallelism().map_or(1, |cores| cores.get());
+    let share = files.len().div_ceil(cores).max(1);
+    let (mut shares, mut files) = (Vec::new(), files);
+    while !files.is_empty() {
+        let rest = files.split_off(share.min(files.len()));
+        shares.push(std::mem::replace(&mut files, rest));
+    }
+    thread::scope(|scope| {
+        let workers: Vec<_> = shares
+            .into_iter()
+            .map(|share| scope.spawn(move || parse_share(share)))
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap_or_default())
+            .collect()
+    })
+}
+
+fn parse_share<T>(files: Vec<(T, SourceFile)>) -> Vec<(T, (SourceFile, Vec<Declaration>))> {
+    files
+        .into_iter()
+        .map(|(tag, file)| {
+            let declarations = declarations_in(&file);
+            (tag, (file, declarations))
+        })
+        .collect()
+}
+
+/// Larger files are generated or minified, like a bundled library: they show, but are not read.
+const LARGEST_PARSED_FILE: usize = 1024 * 1024;
+
+fn declarations_in(file: &SourceFile) -> Vec<Declaration> {
+    if file.content.len() > LARGEST_PARSED_FILE {
+        return Vec::new();
+    }
+    let language = Language::of(&file.name);
+    language
+        .map(|language| language.declarations(&file.content))
+        .unwrap_or_default()
+}
+
+fn closest_owner(owners: &[Owner], folder: &[String]) -> Option<usize> {
+    (0..owners.len())
+        .filter(|owner| folder.starts_with(&owners[*owner].folder))
+        .max_by_key(|owner| owners[*owner].folder.len())
 }
 
 /// The path relative to the repository: without the repository's own folder name.
@@ -50,14 +102,37 @@ pub(crate) fn relative(folder: &[String]) -> String {
     folder.get(1..).unwrap_or_default().join("/")
 }
 
+/// The types and callables an owner declares; a callable name declared twice leads nowhere.
+#[derive(Clone, Default)]
+struct Names {
+    types: HashMap<String, usize>,
+    callables: HashMap<String, Option<usize>>,
+}
+
+/// What a declaration's code uses, to resolve once all owners are known.
+struct Uses {
+    node: usize,
+    owner: usize,
+    used: Vec<String>,
+    called: Vec<String>,
+}
+
 struct SourceTree<'a> {
     builder: &'a mut GraphBuilder,
     folders: HashMap<Vec<String>, usize>,
+    names: Vec<Names>,
+    uses: Vec<Uses>,
 }
 
 impl SourceTree<'_> {
-    fn add_file(&mut self, owner: &Owner, file: SourceFile) {
-        let parent = self.folder_node(owner, &file.folder);
+    fn add_file(
+        &mut self,
+        owners: &[Owner],
+        owner: usize,
+        file: SourceFile,
+        declarations: Vec<Declaration>,
+    ) {
+        let parent = self.folder_node(&owners[owner], &file.folder);
         let node = self.builder.add_child(parent, file.name.clone());
         let path = match relative(&file.folder) {
             folder if folder.is_empty() => file.name.clone(),
@@ -66,10 +141,8 @@ impl SourceTree<'_> {
         let last_line = file.content.lines().count().max(1);
         self.builder
             .set_location(node, location(&path, 1, last_line));
-        let declarations =
-            Language::of(&file.name).map(|language| language.declarations(&file.content));
-        for declaration in declarations.unwrap_or_default() {
-            self.add_declaration(owner.node, node, &path, declaration);
+        for declaration in declarations {
+            self.add_declaration(owner, node, &path, declaration);
         }
     }
 
@@ -102,42 +175,82 @@ impl SourceTree<'_> {
             node,
             location(path, declaration.line, declaration.last_line),
         );
-        self.lead_to(owner, node, &declaration);
-        self.refer_from(owner, node, &declaration);
+        self.name(owner, node, &declaration);
+        self.uses.push(Uses {
+            node,
+            owner,
+            used: declaration.used_names.into_iter().collect(),
+            called: declaration.called_names.into_iter().collect(),
+        });
         for member in declaration.members {
             self.add_declaration(owner, node, path, member);
         }
     }
 
-    /// Names lead to types, calls to functions and methods.
-    fn lead_to(&mut self, owner: usize, node: usize, declaration: &Declaration) {
+    fn name(&mut self, owner: usize, node: usize, declaration: &Declaration) {
+        let names = &mut self.names[owner];
         if declaration.is_type {
-            self.builder
-                .lead(format!("{owner}|type:{}", declaration.name), node);
-            self.builder
-                .lead(format!("type:{}", declaration.name), node);
-        } else {
-            let callable = callable_name(&declaration.name);
-            self.builder
-                .lead_unique(format!("{owner}|call:{callable}"), node);
-            self.builder.lead_unique(format!("call:{callable}"), node);
+            names.types.entry(declaration.name.clone()).or_insert(node);
+            return;
+        }
+        let callable = callable_name(&declaration.name).to_string();
+        names
+            .callables
+            .entry(callable)
+            .and_modify(|known| *known = known.filter(|known| *known == node))
+            .or_insert(Some(node));
+    }
+
+    fn resolve(&mut self, owners: &[Owner]) {
+        let visible: Vec<Vec<usize>> = (0..owners.len())
+            .map(|owner| visible_from(owners, owner))
+            .collect();
+        for uses in std::mem::take(&mut self.uses) {
+            let visible = &visible[uses.owner];
+            for name in &uses.used {
+                if let Some(target) = visible
+                    .iter()
+                    .find_map(|owner| self.names[*owner].types.get(name))
+                {
+                    self.builder.depend(uses.node, *target, name);
+                }
+            }
+            for name in &uses.called {
+                if let Some(target) = self.callable(visible, name) {
+                    self.builder.depend(uses.node, target, name);
+                }
+            }
         }
     }
 
-    fn refer_from(&mut self, owner: usize, node: usize, declaration: &Declaration) {
-        for name in &declaration.used_names {
-            self.builder.refer_to_first(
-                node,
-                vec![format!("{owner}|type:{name}"), format!("type:{name}")],
-            );
+    /// The owner's own callable, else the only one among the referenced owners.
+    fn callable(&self, visible: &[usize], name: &str) -> Option<usize> {
+        if let Some(own) = self.names[visible[0]].callables.get(name) {
+            return *own;
         }
-        for name in &declaration.called_names {
-            self.builder.refer_to_first(
-                node,
-                vec![format!("{owner}|call:{name}"), format!("call:{name}")],
-            );
+        let mut found = visible[1..]
+            .iter()
+            .filter_map(|owner| self.names[*owner].callables.get(name));
+        match (found.next(), found.next()) {
+            (Some(only), None) => *only,
+            _ => None,
         }
     }
+}
+
+/// The owner first, then every owner it references, directly or through others.
+fn visible_from(owners: &[Owner], owner: usize) -> Vec<usize> {
+    let mut visible = vec![owner];
+    let mut index = 0;
+    while index < visible.len() {
+        for reference in &owners[visible[index]].references {
+            if !visible.contains(reference) {
+                visible.push(*reference);
+            }
+        }
+        index += 1;
+    }
+    visible
 }
 
 /// `Shop::sell` is called as `sell`.

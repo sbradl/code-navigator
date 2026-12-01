@@ -1,16 +1,102 @@
-use eframe::egui::{Color32, RichText, ScrollArea, TextStyle, Ui};
+use eframe::egui::{Color32, ComboBox, RichText, ScrollArea, TextStyle, Ui};
+use use_cases::{Diff, Graph};
 
 const ADDED: Color32 = Color32::from_rgb(80, 180, 80);
 const REMOVED: Color32 = Color32::from_rgb(220, 80, 80);
 const HUNK: Color32 = Color32::from_rgb(90, 150, 230);
+const ALL_CHANGES: &str = "All changes";
 
-/// Shows the diff text, coloured by line; only the visible lines are laid out, so large diffs stay fast.
-/// True when the developer closes it.
-pub fn show_diff(ui: &mut Ui, text: &str) -> bool {
-    let close = ui.button("Close diff").clicked();
+/// The live diff, narrowed to nodes and to a file or folder. Open from the start.
+pub struct DiffPanel {
+    pub open: bool,
+    nodes: Vec<usize>,
+    path: Option<String>,
+    /// The text for the current diff and filters; `None` once either changed.
+    text: Option<String>,
+}
+
+impl Default for DiffPanel {
+    fn default() -> Self {
+        Self {
+            open: true,
+            nodes: Vec::new(),
+            path: None,
+            text: None,
+        }
+    }
+}
+
+impl DiffPanel {
+    /// Opens the panel on the changes of `nodes`; all changes when empty.
+    pub fn show_nodes(&mut self, nodes: Vec<usize>) {
+        self.open = true;
+        self.nodes = nodes;
+        self.refresh();
+    }
+
+    /// The diff or the graph changed.
+    pub fn refresh(&mut self) {
+        self.text = None;
+    }
+
+    /// A new scan numbers the nodes anew.
+    pub fn renumber(&mut self, same: impl Fn(&[usize]) -> Vec<usize>) {
+        self.nodes = same(&self.nodes);
+        self.refresh();
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, graph: Option<&Graph>, diff: Option<&Diff>) {
+        let (Some(graph), Some(diff)) = (graph, diff) else {
+            ui.label("Looking for changes...");
+            return;
+        };
+        self.show_filters(ui, diff);
+        let text = self
+            .text
+            .get_or_insert_with(|| text_of(graph, diff, &self.nodes, self.path.as_deref()));
+        show_lines(ui, text);
+    }
+
+    fn show_filters(&mut self, ui: &mut Ui, diff: &Diff) {
+        ui.horizontal(|ui| {
+            let before = self.path.clone();
+            let shown = self.path.as_deref().unwrap_or(ALL_CHANGES).to_string();
+            ComboBox::from_label("File or folder")
+                .selected_text(shown)
+                .width(300.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.path, None, ALL_CHANGES);
+                    for path in diff.paths() {
+                        ui.selectable_value(&mut self.path, Some(path.clone()), path);
+                    }
+                });
+            if !self.nodes.is_empty()
+                && ui
+                    .button(format!("{} nodes only - show all", self.nodes.len()))
+                    .clicked()
+            {
+                self.nodes.clear();
+                self.refresh();
+            }
+            if before != self.path {
+                self.refresh();
+            }
+        });
+    }
+}
+
+fn text_of(graph: &Graph, diff: &Diff, nodes: &[usize], path: Option<&str>) -> String {
+    match path {
+        Some(path) => diff.at(path).text_for(graph, nodes),
+        None => diff.text_for(graph, nodes),
+    }
+}
+
+/// Coloured by line; only the visible lines are laid out, so large diffs stay fast.
+fn show_lines(ui: &mut Ui, text: &str) {
     if text.is_empty() {
         ui.label("No changes");
-        return close;
+        return;
     }
     let lines: Vec<&str> = text.lines().collect();
     let row_height = ui.text_style_height(&TextStyle::Monospace);
@@ -21,7 +107,6 @@ pub fn show_diff(ui: &mut Ui, text: &str) -> bool {
                 ui.label(coloured(line));
             }
         });
-    close
 }
 
 fn coloured(line: &str) -> RichText {

@@ -179,7 +179,7 @@ impl Language {
     }
 
     fn read_names(&self, node: SyntaxNode, code: &Code, declaration: &mut Declaration) {
-        if matches!(node.kind(), "identifier" | "type_identifier") {
+        if matches!(node.kind(), "identifier" | "type_identifier") && !is_member_name(node) {
             declaration.used_names.insert(code.text(node).to_string());
         }
         if node.kind() == self.call {
@@ -191,6 +191,14 @@ impl Language {
                 .extend(called.filter(|name| !name.is_empty()));
         }
     }
+}
+
+/// In C#, `order.Status` names a member of `order`, not the type `Status`.
+fn is_member_name(node: SyntaxNode) -> bool {
+    node.parent().is_some_and(|parent| {
+        parent.kind() == "member_access_expression"
+            && parent.child_by_field_name("name") == Some(node)
+    })
 }
 
 struct Code<'a>(&'a str);

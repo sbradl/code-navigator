@@ -32,7 +32,7 @@ pub(crate) fn visit_contents(
     Ok(())
 }
 
-fn is_left_out(folder_name: &str) -> bool {
+pub(crate) fn is_left_out(folder_name: &str) -> bool {
     folder_name.starts_with('.') || LEFT_OUT.contains(&folder_name)
 }
 

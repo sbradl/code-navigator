@@ -57,6 +57,38 @@ impl Diff {
         })
     }
 
+    /// Only the files at `path` or beneath it, when it is a folder.
+    pub fn at(&self, path: &str) -> Diff {
+        let is_at = |file: &str| {
+            file == path
+                || file
+                    .strip_prefix(path)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
+        Diff {
+            files: self
+                .files
+                .iter()
+                .filter(|file| is_at(&file.file))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// Every changed file and every folder holding one, sorted.
+    pub fn paths(&self) -> Vec<String> {
+        let mut paths = std::collections::BTreeSet::new();
+        for file in &self.files {
+            let mut path = file.file.as_str();
+            paths.insert(path.to_string());
+            while let Some((folder, _)) = path.rsplit_once('/') {
+                paths.insert(folder.to_string());
+                path = folder;
+            }
+        }
+        paths.into_iter().collect()
+    }
+
     /// The diff as text, narrowed to the code of `nodes`; all of it when `nodes` is empty.
     pub fn text_for(&self, graph: &Graph, nodes: &[usize]) -> String {
         let is_wanted = |file: &str, range| {
@@ -235,5 +267,14 @@ deleted file mode 100644
             Diff::parse(UNIFIED).text_for(&Graph::default(), &[]),
             UNIFIED
         );
+    }
+
+    #[test]
+    fn a_folder_narrows_the_diff_to_the_files_beneath_it_and_paths_list_files_and_folders() {
+        let diff = Diff::parse(UNIFIED);
+
+        assert_eq!(diff.at("src").files.len(), 1);
+        assert_eq!(diff.at("sr").files.len(), 0);
+        assert_eq!(diff.paths(), vec!["old.rs", "src", "src/shop.rs"]);
     }
 }

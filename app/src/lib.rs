@@ -5,6 +5,7 @@ mod diff_panel;
 mod editor_settings_file;
 mod editor_window;
 mod error_message;
+mod file_saver;
 mod file_system;
 mod file_system_repository_selector;
 mod git_diff_source;
@@ -22,6 +23,7 @@ use std::thread;
 pub use change_feed::{ChangeFeed, watch_changes};
 pub use editor_settings_file::EditorSettingsFile;
 pub use error_message::show_error;
+pub use file_saver::{DialogFileSaver, FileSaver};
 pub use file_system::FileSystemDirectory;
 pub use file_system_repository_selector::FileSystemRepositorySelector;
 pub use git_diff_source::GitDiffSource;
@@ -51,6 +53,7 @@ fn services_for(path: String) -> Services {
         }),
         launcher: Rc::new(ProcessLauncher),
         editor_settings: Rc::new(EditorSettingsFile::in_config_folder()),
+        file_saver: Rc::new(DialogFileSaver),
     }
 }
 

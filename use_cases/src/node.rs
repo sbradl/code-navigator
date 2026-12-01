@@ -23,12 +23,32 @@ pub struct SourceLocation {
 }
 
 impl Node {
+    /// All uses of the same target add up into one dependency.
+    pub(crate) fn depend_on(&mut self, target: usize, reason: &str) {
+        let index = match self
+            .dependencies
+            .iter()
+            .position(|dependency| dependency.target == target)
+        {
+            Some(index) => index,
+            None => {
+                self.dependencies.push(Dependency {
+                    target,
+                    ..Dependency::default()
+                });
+                self.dependencies.len() - 1
+            }
+        };
+        self.dependencies[index].count += 1;
+        self.dependencies[index].add_reason(reason);
+    }
+
     /// True when the node's own code includes some of `lines` of `file`; `None` stands for the whole file.
     pub fn holds(&self, file: &str, lines: Option<(usize, usize)>) -> bool {
-        let in_folder = self
-            .folder
-            .as_ref()
-            .is_some_and(|folder| folder.is_empty() || file.starts_with(&format!("{folder}/")));
+        let in_folder = self.folder.as_ref().is_some_and(|folder| {
+            let rest = file.strip_prefix(folder.as_str());
+            folder.is_empty() || rest.is_some_and(|rest| rest.starts_with('/'))
+        });
         in_folder
             || self
                 .location

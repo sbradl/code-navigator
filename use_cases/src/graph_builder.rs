@@ -1,7 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 
-use crate::{Dependency, Graph, Node, SourceLocation};
+use crate::{Graph, Node, SourceLocation};
 
 /// Builds a graph whose nodes refer to each other by key, in any order:
 /// a reference counts once its key leads to a node.
@@ -9,9 +9,7 @@ use crate::{Dependency, Graph, Node, SourceLocation};
 pub(crate) struct GraphBuilder {
     nodes: Vec<Node>,
     keys: HashMap<String, usize>,
-    ambiguous: HashSet<String>,
-    /// Each reference counts for the first of its keys that leads to a node.
-    references: Vec<(usize, Vec<String>)>,
+    references: Vec<(usize, String)>,
 }
 
 impl GraphBuilder {
@@ -43,37 +41,26 @@ impl GraphBuilder {
         self.keys.entry(key).or_insert(node);
     }
 
-    /// Like `lead`, but a key that two nodes claim leads nowhere.
-    pub fn lead_unique(&mut self, key: String, node: usize) {
-        match self.keys.get(&key) {
-            Some(known) if *known != node => {
-                self.ambiguous.insert(key);
-            }
-            _ => self.lead(key, node),
-        }
+    pub fn node_of(&self, key: &str) -> Option<usize> {
+        self.keys.get(key).copied()
     }
 
-    pub fn node_of(&self, key: &str) -> Option<usize> {
-        match self.ambiguous.contains(key) {
-            true => None,
-            false => self.keys.get(key).copied(),
+    /// `source` uses `target` because of `reason`, like the name of a class.
+    pub fn depend(&mut self, source: usize, target: usize, reason: &str) {
+        if source != target {
+            self.nodes[source].depend_on(target, reason);
         }
     }
 
     pub fn refer(&mut self, source: usize, key: String) {
-        self.references.push((source, vec![key]));
-    }
-
-    pub fn refer_to_first(&mut self, source: usize, keys: Vec<String>) {
-        self.references.push((source, keys));
+        self.references.push((source, key));
     }
 
     /// References within one node, and to keys that lead nowhere, are left out.
     pub fn graph(mut self) -> Graph {
-        for (source, keys) in std::mem::take(&mut self.references) {
-            let target = keys.iter().find_map(|key| self.node_of(key));
-            if let Some(target) = target.filter(|target| *target != source) {
-                depend(&mut self.nodes[source], target);
+        for (source, key) in std::mem::take(&mut self.references) {
+            if let Some(target) = self.node_of(&key).filter(|target| *target != source) {
+                self.nodes[source].depend_on(target, MANIFEST);
             }
         }
         Graph { nodes: self.nodes }
@@ -91,21 +78,13 @@ impl GraphBuilder {
     }
 }
 
-/// All references from one node to the same target add up into one dependency.
-fn depend(source: &mut Node, target: usize) {
-    match source
-        .dependencies
-        .iter_mut()
-        .find(|dependency| dependency.target == target)
-    {
-        Some(dependency) => dependency.count += 1,
-        None => source.dependencies.push(Dependency { target, count: 1 }),
-    }
-}
+/// References between nodes come from manifests like a .csproj or a package.json.
+const MANIFEST: &str = "listed in the manifest";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Dependency;
 
     #[test]
     fn references_count_once_their_key_leads_to_a_node_and_repeated_ones_add_up() {
@@ -118,9 +97,6 @@ mod tests {
         builder.lead("shop".to_string(), shop);
         let billing = builder.add_node("billing".to_string());
         builder.lead("billing".to_string(), billing);
-        builder.lead_unique("save".to_string(), shop);
-        builder.lead_unique("save".to_string(), billing);
-        builder.refer(billing, "save".to_string());
 
         let graph = builder.graph();
 
@@ -128,13 +104,9 @@ mod tests {
             graph.nodes[shop].dependencies,
             vec![Dependency {
                 target: billing,
-                count: 2
+                count: 2,
+                reasons: vec![MANIFEST.to_string()],
             }]
-        );
-        assert_eq!(
-            graph.nodes[billing].dependencies,
-            vec![],
-            "an ambiguous key leads nowhere"
         );
     }
 }

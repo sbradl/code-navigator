@@ -18,6 +18,10 @@ impl Editor {
             ("Zed", "zed {file}:{line}"),
             ("Sublime Text", "subl {file}:{line}"),
             ("Visual Studio", "devenv /Edit {file}"),
+            ("Neovim in Windows Terminal", "wt nvim +{line} {file}"),
+            ("Neovim in kitty", "kitty nvim +{line} {file}"),
+            ("Neovim in WezTerm", "wezterm start -- nvim +{line} {file}"),
+            ("Neovim in Konsole", "konsole -e nvim +{line} {file}"),
         ]
         .into_iter()
         .map(|(name, command)| Editor {
@@ -93,6 +97,26 @@ mod tests {
 
         assert_eq!(program, "code");
         assert_eq!(arguments, vec!["--goto", "/home/me/my shop/Cart.cs:42"]);
+    }
+
+    #[test]
+    fn neovim_opens_at_the_line_inside_a_terminal() {
+        let kitty = Editor::presets()
+            .into_iter()
+            .find(|editor| editor.name == "Neovim in kitty")
+            .unwrap();
+
+        assert_eq!(
+            kitty.command_line("/src/a.cs", 7),
+            (
+                "kitty".to_string(),
+                vec![
+                    "nvim".to_string(),
+                    "+7".to_string(),
+                    "/src/a.cs".to_string()
+                ]
+            )
+        );
     }
 
     #[test]

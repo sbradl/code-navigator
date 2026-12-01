@@ -1,8 +1,10 @@
 mod choose_editor;
+mod connected_order;
 mod dependency;
 mod diff;
 mod dotnet_visitor;
 mod editor;
+mod export_graph;
 mod file_tree;
 mod find_changes;
 mod graph;
@@ -32,6 +34,7 @@ pub use dependency::Dependency;
 pub use diff::{Diff, FileDiff, Hunk};
 pub use dotnet_visitor::DotNetVisitor;
 pub use editor::{Editor, InvalidEditor};
+pub use export_graph::ExportGraphUseCase;
 pub use file_tree::{Directory, File};
 pub use find_changes::FindChangesUseCase;
 pub use graph::Graph;
