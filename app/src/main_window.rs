@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{CentralPanel, Panel, Ui, ViewportCommand};
 use use_cases::{
     ChooseEditorUseCase, Commit, CommitHistory, Diff, Editor, EditorSettings, ExportGraphUseCase,
-    Graph, ListRecentCommitsUseCase, OpenEditorUseCase, ProgramLauncher, Repository, RingLayout,
-    ScanReport, ShowGraphUseCase,
+    Graph, ListRecentCommitsUseCase, OpenEditorUseCase, ProgramLauncher, ReferenceCommit,
+    Repository, RingLayout, ScanReport, ShowGraphUseCase,
 };
 
 use crate::ScanResult;
@@ -44,6 +44,10 @@ pub struct MainWindow {
     graph: GraphState,
     diff: Option<Diff>,
     diff_error: Option<String>,
+    /// The reference commit of the diff shown.
+    reference: ReferenceCommit,
+    /// The reference commit chosen, until its diff arrives.
+    comparing: Option<ReferenceCommit>,
     selected: Vec<usize>,
     /// The nodes shown besides the changed ones; `None` shows all.
     restriction: Option<Vec<usize>>,
@@ -84,6 +88,8 @@ impl MainWindow {
             graph: GraphState::Scanning,
             diff: None,
             diff_error: None,
+            reference: ReferenceCommit::default(),
+            comparing: None,
             selected: Vec::new(),
             restriction: None,
             renderer: None,
@@ -169,12 +175,17 @@ impl MainWindow {
         self.outdated = true;
     }
 
-    /// A new diff means code changed: the nodes may have changed too.
+    /// A new diff against the same reference commit means code changed: the nodes may have changed too.
     fn receive_changes(&mut self) {
-        while let Ok(result) = self.changes.diffs.try_recv() {
+        while let Ok((reference, result)) = self.changes.diffs.try_recv() {
+            let same_reference = reference == self.reference;
+            self.reference = reference;
+            if self.comparing.as_ref() == Some(&self.reference) {
+                self.comparing = None;
+            }
             match result {
                 Ok(diff) => {
-                    if self.diff.replace(diff).is_some() {
+                    if self.diff.replace(diff).is_some() && same_reference {
                         self.rescan();
                     }
                     self.diff_error = None;
@@ -199,11 +210,13 @@ impl MainWindow {
         let path = self.zoom_path();
         let status = self.status();
         let timings = self.timings();
+        let busy = self.busy();
         let state = crate::top_bar::State {
             selected: self.selected.len(),
             restricted: self.restriction.is_some(),
             diff_shown: self.diff_panel.open,
             timings: &timings,
+            busy: busy.as_deref(),
             commits: &self.commits,
         };
         Panel::top("top bar")
@@ -232,6 +245,15 @@ impl MainWindow {
         format!("{}\n{layout}", self.scan_report.summary())
     }
 
+    /// Something the developer waits for, like a comparison or a scan.
+    fn busy(&self) -> Option<String> {
+        if let Some(reference) = &self.comparing {
+            return Some(format!("Comparing with {}...", reference_name(reference)));
+        }
+        let rescanning = self.scanning.is_some() && matches!(self.graph, GraphState::Done(_));
+        rescanning.then(|| "Scanning again...".to_string())
+    }
+
     fn status(&self) -> String {
         if let Some(message) = self.message.as_ref().or(self.diff_error.as_ref()) {
             return message.clone();
@@ -250,6 +272,7 @@ impl MainWindow {
         match action {
             TopBarAction::ZoomTo(node) => self.zoom_to(node),
             TopBarAction::Compare(reference) => {
+                self.comparing = Some(reference.clone());
                 // a send error only means the change feed is gone
                 let _ = self.changes.reference.send(reference);
             }
@@ -380,6 +403,14 @@ fn same_nodes(old: &Graph, new: &Graph, nodes: &[usize]) -> Vec<usize> {
         .collect()
 }
 
+fn reference_name(reference: &ReferenceCommit) -> String {
+    match reference {
+        ReferenceCommit::LastCommit => "the last commit".to_string(),
+        ReferenceCommit::LastPush => "the last push".to_string(),
+        ReferenceCommit::Specific(commit) => commit.get(..7).unwrap_or(commit).to_string(),
+    }
+}
+
 fn toggle(selected: &mut Vec<usize>, node: usize) {
     match selected.iter().position(|known| *known == node) {
         Some(index) => {
@@ -407,7 +438,7 @@ mod tests {
 
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use use_cases::{Node, ReferenceCommit, SourceLocation};
+    use use_cases::{Node, SourceLocation};
 
     use super::*;
 
@@ -472,7 +503,7 @@ mod tests {
         saver: Rc<SaverSpy>,
         settings: Rc<SettingsSpy>,
         scans: Rc<Cell<u32>>,
-        diffs: Sender<Result<Diff, String>>,
+        diffs: Sender<crate::change_feed::Comparison>,
         references: Receiver<ReferenceCommit>,
     }
 
@@ -626,7 +657,10 @@ mod tests {
     #[test]
     fn a_change_shows_in_the_status_and_in_the_diff_panel_from_the_start() {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
-        world.diffs.send(Ok(Diff::parse(CHANGE))).unwrap();
+        world
+            .diffs
+            .send((ReferenceCommit::LastCommit, Ok(Diff::parse(CHANGE))))
+            .unwrap();
 
         let harness = harness(window);
 
@@ -643,7 +677,10 @@ mod tests {
     #[test]
     fn the_diff_panel_narrows_to_the_chosen_file_or_folder() {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
-        world.diffs.send(Ok(Diff::parse(TWO_CHANGES))).unwrap();
+        world
+            .diffs
+            .send((ReferenceCommit::LastCommit, Ok(Diff::parse(TWO_CHANGES))))
+            .unwrap();
         let mut harness = harness(window);
         assert!(harness.query_by_label("+b").is_some());
 
@@ -694,11 +731,17 @@ mod tests {
     #[test]
     fn a_new_diff_after_the_first_scans_the_repository_again() {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
-        world.diffs.send(Ok(Diff::default())).unwrap();
+        world
+            .diffs
+            .send((ReferenceCommit::LastCommit, Ok(Diff::default())))
+            .unwrap();
         let mut harness = harness(window);
         assert_eq!(world.scans.get(), 1);
 
-        world.diffs.send(Ok(Diff::parse(CHANGE))).unwrap();
+        world
+            .diffs
+            .send((ReferenceCommit::LastCommit, Ok(Diff::parse(CHANGE))))
+            .unwrap();
         harness.run_steps(2);
 
         assert_eq!(world.scans.get(), 2);
@@ -745,7 +788,10 @@ mod tests {
     #[test]
     fn a_commit_of_the_last_week_picked_by_filter_becomes_the_reference_commit() {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
-        world.diffs.send(Ok(Diff::default())).unwrap();
+        world
+            .diffs
+            .send((ReferenceCommit::LastCommit, Ok(Diff::default())))
+            .unwrap();
         let mut harness = harness(window);
         harness
             .get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Compare with")
@@ -779,7 +825,10 @@ mod tests {
     #[test]
     fn show_diff_of_a_node_chooses_its_file_in_the_dropdown() {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
-        world.diffs.send(Ok(Diff::parse(TWO_CHANGES))).unwrap();
+        world
+            .diffs
+            .send((ReferenceCommit::LastCommit, Ok(Diff::parse(TWO_CHANGES))))
+            .unwrap();
         let mut harness = harness(window);
         harness.get_by_label("shop").click_secondary();
         harness.run_steps(2);
@@ -795,5 +844,40 @@ mod tests {
             .get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "File or folder");
         assert_eq!(dropdown.value().as_deref(), Some("shop/Cart.cs"));
         assert!(harness.query_by_label("+b").is_none());
+    }
+
+    #[test]
+    fn choosing_a_reference_commit_shows_progress_until_its_diff_arrives_without_scanning_again() {
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
+        world
+            .diffs
+            .send((ReferenceCommit::LastCommit, Ok(Diff::default())))
+            .unwrap();
+        let mut harness = harness(window);
+        harness
+            .get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Compare with")
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("Last push").click();
+        harness.run_steps(2);
+        assert!(
+            harness
+                .query_by_label("Comparing with the last push...")
+                .is_some()
+        );
+
+        world
+            .diffs
+            .send((ReferenceCommit::LastPush, Ok(Diff::parse(CHANGE))))
+            .unwrap();
+        harness.run_steps(2);
+
+        assert!(
+            harness
+                .query_by_label("Comparing with the last push...")
+                .is_none()
+        );
+        assert!(harness.query_by_label("+new").is_some());
+        assert_eq!(world.scans.get(), 1);
     }
 }

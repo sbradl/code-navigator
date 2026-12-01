@@ -24,6 +24,8 @@ pub struct State<'a> {
     pub diff_shown: bool,
     /// How long each step of the last scan and layout took, shown on hovering the status.
     pub timings: &'a str,
+    /// What the developer is waiting for, shown with a spinner.
+    pub busy: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,6 +67,10 @@ impl TopBar {
         ui.horizontal(|ui| {
             actions.extend(self.show_reference_commit(ui, state.commits));
             actions.extend(show_buttons(ui, state));
+            if let Some(busy) = state.busy {
+                ui.spinner();
+                ui.label(busy);
+            }
             ui.label(status).on_hover_text(state.timings);
         });
         actions

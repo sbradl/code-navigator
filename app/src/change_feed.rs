@@ -7,10 +7,13 @@ use use_cases::{Diff, DiffSource, FindChangesUseCase, ReferenceCommit};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-/// The diff against the reference commit, delivered whenever it changes;
-/// the error says why git could not compare.
+/// The diff against a reference commit, or why git could not compare.
+pub type Comparison = (ReferenceCommit, Result<Diff, String>);
+
+/// The diff against the reference commit, delivered whenever it changes and
+/// right after the reference commit changed.
 pub struct ChangeFeed {
-    pub diffs: Receiver<Result<Diff, String>>,
+    pub diffs: Receiver<Comparison>,
     pub reference: Sender<ReferenceCommit>,
 }
 
@@ -31,7 +34,7 @@ pub fn watch_changes(source: impl DiffSource + Send + 'static) -> ChangeFeed {
 
 fn poll(
     use_case: FindChangesUseCase,
-    diffs: Sender<Result<Diff, String>>,
+    diffs: Sender<Comparison>,
     references: Receiver<ReferenceCommit>,
 ) {
     let mut reference = ReferenceCommit::default();
@@ -39,13 +42,17 @@ fn poll(
     loop {
         let result = use_case.handle(&reference);
         if last.as_ref() != Some(&result) {
-            if diffs.send(result.clone()).is_err() {
+            if diffs.send((reference.clone(), result.clone())).is_err() {
                 return;
             }
             last = Some(result);
         }
         match references.recv_timeout(POLL_INTERVAL) {
-            Ok(new_reference) => reference = new_reference,
+            Ok(new_reference) => {
+                reference = new_reference;
+                // answered even when the diff stays the same, so the window knows the comparison is done
+                last = None;
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
