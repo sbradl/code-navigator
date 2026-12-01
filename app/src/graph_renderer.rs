@@ -14,6 +14,10 @@ const OPEN_START: f32 = 180.0;
 const OPEN_END: f32 = 260.0;
 /// Smaller nodes show no name.
 const NAME_MIN_RADIUS: f32 = 14.0;
+/// Names grow with their node, within these sizes in points.
+const NAME_SIZES: (f32, f32) = (15.0, 26.0);
+const OPEN_NAME_SIZES: (f32, f32) = (16.0, 24.0);
+const LINE_COUNT_SIZE: f32 = 14.0;
 /// How far one wheel notch (in points) zooms.
 const WHEEL_ZOOM: f32 = 0.0015;
 
@@ -314,7 +318,7 @@ impl GraphRenderer {
                 middle,
                 Align2::CENTER_CENTER,
                 line.count.to_string(),
-                FontId::proportional(12.0),
+                FontId::proportional(LINE_COUNT_SIZE),
                 colour,
             );
         }
@@ -380,10 +384,11 @@ fn draw_open_node(
     ui.painter_at(area)
         .circle(center, radius, fill, outline(selected, colour(node, 1.0)));
     let name_at = center - Vec2::new(0.0, radius * (0.89 * openness));
-    let name = Rect::from_center_size(name_at, Vec2::new(radius, 18.0));
+    let size = font_size(radius * 0.08, OPEN_NAME_SIZES);
+    let name = Rect::from_center_size(name_at, Vec2::new(radius, size + 4.0));
     ui.put(
         name,
-        Label::new(RichText::new(&node.name).strong())
+        Label::new(RichText::new(&node.name).strong().size(size))
             .sense(Sense::click())
             .selectable(false),
     )
@@ -419,24 +424,32 @@ fn draw_node(
     if radius < NAME_MIN_RADIUS {
         return Some(circle_response.on_hover_text(&node.name));
     }
+    let size = font_size(radius * 0.18, NAME_SIZES);
     // the hover text sits on the name: on the bare circle it would become the circle's accessible name
     let label = ui
         .put(
             bounds,
-            Label::new(&node.name)
+            Label::new(RichText::new(&node.name).size(size))
                 .sense(Sense::click())
                 .selectable(false),
         )
         .on_hover_text(hover_text(node, Some(incoming)));
     if let Some(detail) = node.detail.as_ref().filter(|_| radius > 40.0) {
-        let below =
-            Rect::from_center_size(center + Vec2::new(0.0, 16.0), Vec2::new(2.0 * radius, 14.0));
+        let detail_size = (size * 0.75).max(12.0);
+        let below = Rect::from_center_size(
+            center + Vec2::new(0.0, size + 2.0),
+            Vec2::new(2.0 * radius, detail_size + 2.0),
+        );
         ui.put(
             below,
-            Label::new(RichText::new(detail).small()).selectable(false),
+            Label::new(RichText::new(detail).size(detail_size)).selectable(false),
         );
     }
     Some(circle_response | label)
+}
+
+fn font_size(wanted: f32, (smallest, largest): (f32, f32)) -> f32 {
+    wanted.clamp(smallest, largest)
 }
 
 /// Why a node is red, or how busy it is.
