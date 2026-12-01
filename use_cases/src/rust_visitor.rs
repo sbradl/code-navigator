@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 
+use crate::visitor::follow;
 use crate::{Dependency, Directory, File, Graph, Node, Visitor};
 
 #[derive(Default)]
@@ -22,14 +23,12 @@ struct PathDependency {
     target_folder: Vec<String>,
 }
 
-impl RustVisitor {
-    pub fn graph(mut self) -> Graph {
+impl Visitor for RustVisitor {
+    fn graph(mut self) -> Graph {
         self.resolve_path_dependencies();
         Graph { nodes: self.nodes }
     }
-}
 
-impl Visitor for RustVisitor {
     fn visit_directory(&mut self, directory: &dyn Directory) {
         self.folder_path.push(directory.name());
         if let Err(error) = self.visit_contents(directory) {
@@ -245,21 +244,6 @@ fn is_inherited(specification: &toml::Value) -> bool {
         == Some(true)
 }
 
-/// The folder a relative `path` leads to from `folder`; `None` when it climbs above the folder that holds the repository.
-fn follow(folder: &[String], path: &str) -> Option<Vec<String>> {
-    let mut target = folder.to_vec();
-    for step in path.split('/') {
-        match step {
-            "" | "." => {}
-            ".." => {
-                target.pop()?;
-            }
-            name => target.push(name.to_string()),
-        }
-    }
-    Some(target)
-}
-
 const DEPENDENCY_SECTIONS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
 
 fn dependency_sections(manifest: &toml::Table) -> impl Iterator<Item = &toml::Value> {
@@ -298,95 +282,7 @@ fn parse_manifest(content: &str) -> io::Result<toml::Table> {
 mod tests {
     use super::*;
     use crate::Dependency;
-
-    #[derive(Clone)]
-    struct StubDirectory {
-        name: String,
-        directories: Vec<StubDirectory>,
-        files: Vec<StubFile>,
-        unreadable: bool,
-    }
-
-    impl StubDirectory {
-        fn new(name: &str) -> Self {
-            Self {
-                name: name.to_string(),
-                directories: Vec::new(),
-                files: Vec::new(),
-                unreadable: false,
-            }
-        }
-
-        fn unreadable(name: &str) -> Self {
-            Self {
-                unreadable: true,
-                ..Self::new(name)
-            }
-        }
-
-        fn check_readable(&self) -> io::Result<()> {
-            if self.unreadable {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "permission denied",
-                ));
-            }
-            Ok(())
-        }
-
-        fn with_file(mut self, name: &str, content: &str) -> Self {
-            self.files.push(StubFile {
-                name: name.to_string(),
-                content: content.to_string(),
-            });
-            self
-        }
-
-        fn with_directory(mut self, directory: StubDirectory) -> Self {
-            self.directories.push(directory);
-            self
-        }
-    }
-
-    impl Directory for StubDirectory {
-        fn name(&self) -> String {
-            self.name.clone()
-        }
-
-        fn directories(&self) -> io::Result<Vec<Box<dyn Directory>>> {
-            self.check_readable()?;
-            Ok(self
-                .directories
-                .iter()
-                .map(|directory| Box::new(directory.clone()) as Box<dyn Directory>)
-                .collect())
-        }
-
-        fn files(&self) -> io::Result<Vec<Box<dyn File>>> {
-            self.check_readable()?;
-            Ok(self
-                .files
-                .iter()
-                .map(|file| Box::new(file.clone()) as Box<dyn File>)
-                .collect())
-        }
-    }
-
-    #[derive(Clone)]
-    struct StubFile {
-        name: String,
-        content: String,
-    }
-
-    impl File for StubFile {
-        fn name(&self) -> String {
-            self.name.clone()
-        }
-
-        fn content(&self) -> io::Result<String> {
-            Ok(self.content.clone())
-        }
-    }
+    use crate::test_tree::StubDirectory;
 
     fn top_level_nodes_of(root: &StubDirectory) -> Vec<Node> {
         graph_of(root).nodes

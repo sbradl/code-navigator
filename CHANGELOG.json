@@ -9,6 +9,11 @@
       "id": "top-level-nodes-on-a-ring",
       "en": "After you select a repository, the graph shows its top-level nodes by name, as circles on a ring. While the repository is being scanned, the window shows \"Scanning...\". A folder or Cargo.toml that can't be read shows as a red node; hover over it to see why.",
       "de": "Nach der Auswahl eines Repositorys zeigt der Graph dessen oberste Knoten mit Namen als Kreise auf einem Ring. Während das Repository durchsucht wird, zeigt das Fenster \"Scanning...\". Ein Ordner oder eine Cargo.toml, die sich nicht lesen lässt, erscheint als roter Knoten; der Tooltip zeigt den Grund."
+    },
+    {
+      "id": "more-languages",
+      "en": "Besides Rust, the graph shows .NET projects and solutions (C#, F#, Visual Basic, C++ and managed C++) and TypeScript or JavaScript packages including Angular apps, with the dependencies between them. Installed packages, build output and hidden folders are left out.",
+      "de": "Neben Rust zeigt der Graph .NET-Projekte und -Solutions (C#, F#, Visual Basic, C++ und Managed C++) sowie TypeScript- oder JavaScript-Pakete samt Angular-Apps, mit den Abhängigkeiten zwischen ihnen. Installierte Pakete, Build-Ausgaben und versteckte Ordner bleiben außen vor."
     }
   ]
 }

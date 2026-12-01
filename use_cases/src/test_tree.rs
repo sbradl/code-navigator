@@ -1,0 +1,96 @@
+use std::io;
+
+use crate::{Directory, File};
+
+#[derive(Clone)]
+pub struct StubDirectory {
+    name: String,
+    directories: Vec<StubDirectory>,
+    files: Vec<StubFile>,
+    unreadable: bool,
+}
+
+impl StubDirectory {
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            directories: Vec::new(),
+            files: Vec::new(),
+            unreadable: false,
+        }
+    }
+
+    pub fn unreadable(name: &str) -> Self {
+        Self {
+            unreadable: true,
+            ..Self::new(name)
+        }
+    }
+
+    fn check_readable(&self) -> io::Result<()> {
+        if self.unreadable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "permission denied",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn with_file(mut self, name: &str, content: &str) -> Self {
+        self.files.push(StubFile {
+            name: name.to_string(),
+            content: content.to_string(),
+        });
+        self
+    }
+
+    pub fn with_directory(mut self, directory: StubDirectory) -> Self {
+        self.directories.push(directory);
+        self
+    }
+}
+
+impl Directory for StubDirectory {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn directories(&self) -> io::Result<Vec<Box<dyn Directory>>> {
+        self.check_readable()?;
+        Ok(self
+            .directories
+            .iter()
+            .map(|directory| Box::new(directory.clone()) as Box<dyn Directory>)
+            .collect())
+    }
+
+    fn files(&self) -> io::Result<Vec<Box<dyn File>>> {
+        self.check_readable()?;
+        Ok(self
+            .files
+            .iter()
+            .map(|file| Box::new(file.clone()) as Box<dyn File>)
+            .collect())
+    }
+}
+
+#[derive(Clone)]
+pub struct StubFile {
+    name: String,
+    content: String,
+}
+
+impl File for StubFile {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn content(&self) -> io::Result<String> {
+        Ok(self.content.clone())
+    }
+}
+
+pub fn names_of(graph: &crate::Graph) -> Vec<&str> {
+    graph.nodes.iter().map(|node| node.name.as_str()).collect()
+}

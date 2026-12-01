@@ -1,6 +1,9 @@
 use std::rc::Rc;
 
-use crate::{Directory, GraphLayout, GraphViewModel, RustVisitor, Visitor};
+use crate::{
+    Directory, DotNetVisitor, Graph, GraphLayout, GraphViewModel, RustVisitor, TypeScriptVisitor,
+    Visitor,
+};
 
 pub struct ScanRepositoryUseCase {
     layout: Rc<dyn GraphLayout>,
@@ -12,49 +15,26 @@ impl ScanRepositoryUseCase {
     }
 
     pub fn handle(&self, folder: &dyn Directory) -> GraphViewModel {
-        let mut visitor = RustVisitor::default();
-        visitor.visit_directory(folder);
-        self.layout.layout(&visitor.graph())
+        let graph = Graph::merged([
+            graph_of(RustVisitor::default(), folder),
+            graph_of(DotNetVisitor::default(), folder),
+            graph_of(TypeScriptVisitor::default(), folder),
+        ]);
+        self.layout.layout(&graph)
     }
+}
+
+/// shortcut: every language walks the repository on its own; walk once when scans get too slow
+fn graph_of(mut visitor: impl Visitor, folder: &dyn Directory) -> Graph {
+    visitor.visit_directory(folder);
+    visitor.graph()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-
     use super::*;
-    use crate::{File, RingLayout};
-
-    struct StubFolder {
-        name: String,
-        cargo_toml: String,
-    }
-
-    struct StubFile(String);
-
-    impl Directory for StubFolder {
-        fn name(&self) -> String {
-            self.name.clone()
-        }
-
-        fn directories(&self) -> io::Result<Vec<Box<dyn Directory>>> {
-            Ok(Vec::new())
-        }
-
-        fn files(&self) -> io::Result<Vec<Box<dyn File>>> {
-            Ok(vec![Box::new(StubFile(self.cargo_toml.clone()))])
-        }
-    }
-
-    impl File for StubFile {
-        fn name(&self) -> String {
-            "Cargo.toml".to_string()
-        }
-
-        fn content(&self) -> io::Result<String> {
-            Ok(self.0.clone())
-        }
-    }
+    use crate::RingLayout;
+    use crate::test_tree::StubDirectory;
 
     fn node_names(view_model: GraphViewModel) -> Vec<String> {
         view_model.nodes.into_iter().map(|node| node.name).collect()
@@ -62,12 +42,30 @@ mod tests {
 
     #[test]
     fn handle_of_a_folder_with_a_single_crate_shows_that_crate() {
-        let folder = StubFolder {
-            name: "my-repo".to_string(),
-            cargo_toml: "[package]\nname = \"shop\"\n".to_string(),
-        };
+        let folder =
+            StubDirectory::new("my-repo").with_file("Cargo.toml", "[package]\nname = \"shop\"\n");
         let use_case = ScanRepositoryUseCase::new(Rc::new(RingLayout));
 
         assert_eq!(node_names(use_case.handle(&folder)), vec!["shop"]);
+    }
+
+    #[test]
+    fn handle_of_a_folder_with_several_languages_shows_the_nodes_of_each() {
+        let folder = StubDirectory::new("my-repo")
+            .with_directory(
+                StubDirectory::new("tools")
+                    .with_file("Cargo.toml", "[package]\nname = \"tools\"\n"),
+            )
+            .with_directory(StubDirectory::new("Api").with_file("Api.csproj", "<Project />"))
+            .with_directory(
+                StubDirectory::new("web").with_file("package.json", "{\"name\": \"web\"}"),
+            )
+            .with_directory(StubDirectory::unreadable("secret"));
+        let use_case = ScanRepositoryUseCase::new(Rc::new(RingLayout));
+
+        assert_eq!(
+            node_names(use_case.handle(&folder)),
+            vec!["tools", "secret", "Api", "web"]
+        );
     }
 }

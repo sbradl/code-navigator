@@ -1,6 +1,8 @@
 mod dependency;
+mod dotnet_visitor;
 mod file_tree;
 mod graph;
+mod graph_builder;
 mod graph_layout;
 mod graph_view_model;
 mod node;
@@ -10,9 +12,13 @@ mod ring_layout;
 mod rust_visitor;
 mod scan_repository;
 mod select_repository;
+#[cfg(test)]
+mod test_tree;
+mod typescript_visitor;
 mod visitor;
 
 pub use dependency::Dependency;
+pub use dotnet_visitor::DotNetVisitor;
 pub use file_tree::{Directory, File};
 pub use graph::Graph;
 pub use graph_layout::GraphLayout;
@@ -24,4 +30,5 @@ pub use ring_layout::RingLayout;
 pub use rust_visitor::RustVisitor;
 pub use scan_repository::ScanRepositoryUseCase;
 pub use select_repository::SelectRepositoryUseCase;
+pub use typescript_visitor::TypeScriptVisitor;
 pub use visitor::Visitor;
