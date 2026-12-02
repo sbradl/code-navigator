@@ -12,6 +12,7 @@ pub(crate) struct SourceFile {
     /// From the repository's folder down, starting with its name.
     pub folder: Vec<String>,
     pub file: Arc<dyn File>,
+    pub language: Language,
 }
 
 /// A source file as read: an unreadable one is left out.
@@ -20,6 +21,7 @@ struct ReadFile {
     folder: Vec<String>,
     name: String,
     content: String,
+    language: Language,
 }
 
 /// A node whose code sits in a folder, like a project or a package.
@@ -85,6 +87,7 @@ fn parse_share(files: Vec<(usize, SourceFile)>) -> Vec<(usize, ReadFile, Vec<Dec
                 name: file.file.name(),
                 content: file.file.content().ok()?,
                 folder: file.folder,
+                language: file.language,
             };
             let declarations = declarations_in(&read);
             Some((owner, read, declarations))
@@ -99,10 +102,7 @@ fn declarations_in(file: &ReadFile) -> Vec<Declaration> {
     if file.content.len() > LARGEST_PARSED_FILE {
         return Vec::new();
     }
-    let language = Language::of(&file.name);
-    language
-        .map(|language| language.declarations(&file.content))
-        .unwrap_or_default()
+    file.language.declarations(&file.content)
 }
 
 fn closest_owner(owners: &[Owner], folder: &[String]) -> Option<usize> {

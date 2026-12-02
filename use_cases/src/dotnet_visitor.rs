@@ -3,6 +3,7 @@ use std::io;
 use std::sync::Arc;
 
 use crate::graph_builder::GraphBuilder;
+use crate::source_code::Language;
 use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
 use crate::visitor::{folder_name, follow, split_extension};
 use crate::{File, Graph, NodeId, Visitor};
@@ -10,8 +11,15 @@ use crate::{File, Graph, NodeId, Visitor};
 /// MSBuild projects: C#, F#, Visual Basic, and C++, managed or native.
 const PROJECT_EXTENSIONS: [&str; 4] = ["csproj", "fsproj", "vbproj", "vcxproj"];
 
-/// C# and C++ code, managed or native; F# and Visual Basic files are not read yet.
-const SOURCE_EXTENSIONS: [&str; 9] = ["cs", "cpp", "cxx", "cc", "c", "h", "hpp", "hxx", "inl"];
+/// The parser for a file of C# or C++ code, managed or native; F# and Visual
+/// Basic files are not read yet, other files are not code.
+fn source_language(file_name: &str) -> Option<Language> {
+    match split_extension(file_name).1.as_str() {
+        "cs" => Some(Language::csharp()),
+        "cpp" | "cxx" | "cc" | "c" | "h" | "hpp" | "hxx" | "inl" => Some(Language::cpp()),
+        _ => None,
+    }
+}
 
 /// A project is a node named after its file; a solution is a node named after
 /// its file, with the projects it lists as children. A project in two solutions
@@ -43,8 +51,8 @@ impl Visitor for DotNetVisitor {
         let file_name = file.name();
         let (name, extension) = split_extension(&file_name);
         let is_project = PROJECT_EXTENSIONS.contains(&extension.as_str());
-        if SOURCE_EXTENSIONS.contains(&extension.as_str()) {
-            return self.add_source_file(folder_path, file);
+        if let Some(language) = source_language(&file_name) {
+            return self.add_source_file(folder_path, file, language);
         }
         if !is_project && extension != "sln" && extension != "slnx" {
             return;
@@ -103,9 +111,13 @@ impl DotNetVisitor {
         self.solutions.push(Solution { name, projects });
     }
 
-    fn add_source_file(&mut self, folder_path: &[String], file: Arc<dyn File>) {
+    fn add_source_file(&mut self, folder_path: &[String], file: Arc<dyn File>, language: Language) {
         let folder = folder_path.to_vec();
-        self.source_files.push(SourceFile { folder, file });
+        self.source_files.push(SourceFile {
+            folder,
+            file,
+            language,
+        });
     }
 
     /// The solution node of each project path the solutions list; the first solution wins.

@@ -3,11 +3,10 @@ use std::io;
 use std::sync::Arc;
 
 use crate::graph_builder::GraphBuilder;
+use crate::source_code::Language;
 use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
 use crate::visitor::{folder_name, follow, split_extension};
 use crate::{File, Graph, NodeId, Visitor};
-
-const SOURCE_EXTENSIONS: [&str; 1] = ["rs"];
 
 /// Dependencies a Cargo.toml lists with a `path`.
 const PATH_IN_CARGO_TOML: &str = "path in Cargo.toml";
@@ -41,11 +40,23 @@ struct Workspace {
     paths: HashMap<String, Vec<String>>,
 }
 
+/// The parser for a file of Rust code; other files are not code.
+fn source_language(file_name: &str) -> Option<Language> {
+    match split_extension(file_name).1.as_str() {
+        "rs" => Some(Language::rust()),
+        _ => None,
+    }
+}
+
 impl Visitor for RustVisitor {
     fn visit_file(&mut self, folder_path: &[String], file: Arc<dyn File>) {
-        if SOURCE_EXTENSIONS.contains(&split_extension(&file.name()).1.as_str()) {
+        if let Some(language) = source_language(&file.name()) {
             let folder = folder_path.to_vec();
-            return self.source_files.push(SourceFile { folder, file });
+            return self.source_files.push(SourceFile {
+                folder,
+                file,
+                language,
+            });
         }
         if file.name() != "Cargo.toml" {
             return;

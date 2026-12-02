@@ -31,24 +31,16 @@ pub(crate) struct Language {
 }
 
 impl Language {
-    /// The language of a source file, by its extension.
-    pub fn of(file_name: &str) -> Option<Language> {
-        let extension = file_name.rsplit_once('.')?.1.to_lowercase();
-        match extension.as_str() {
-            "cs" => Some(Self::csharp()),
-            "ts" | "mts" | "cts" | "js" | "mjs" | "cjs" => Some(Self::typescript(
-                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            )),
-            "tsx" | "jsx" => Some(Self::typescript(
-                tree_sitter_typescript::LANGUAGE_TSX.into(),
-            )),
-            "cpp" | "cxx" | "cc" | "c" | "h" | "hpp" | "hxx" | "inl" => Some(Self::cpp()),
-            "rs" => Some(Self::rust()),
-            _ => None,
-        }
+    pub(crate) fn typescript() -> Language {
+        Self::typescript_with(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
     }
 
-    fn csharp() -> Language {
+    /// TypeScript with JSX, as in .tsx and .jsx files.
+    pub(crate) fn tsx() -> Language {
+        Self::typescript_with(tree_sitter_typescript::LANGUAGE_TSX.into())
+    }
+
+    pub(crate) fn csharp() -> Language {
         Language {
             grammar: tree_sitter_c_sharp::LANGUAGE.into(),
             types: &[
@@ -69,7 +61,7 @@ impl Language {
         }
     }
 
-    fn typescript(grammar: tree_sitter::Language) -> Language {
+    fn typescript_with(grammar: tree_sitter::Language) -> Language {
         Language {
             grammar,
             types: &[
@@ -90,7 +82,7 @@ impl Language {
         }
     }
 
-    fn cpp() -> Language {
+    pub(crate) fn cpp() -> Language {
         Language {
             grammar: tree_sitter_cpp::LANGUAGE.into(),
             types: &["class_specifier", "struct_specifier", "enum_specifier"],
@@ -102,7 +94,7 @@ impl Language {
     }
 
     /// `impl Shop` hands its methods to `Shop`; see `with_impls_merged`.
-    fn rust() -> Language {
+    pub(crate) fn rust() -> Language {
         Language {
             grammar: tree_sitter_rust::LANGUAGE.into(),
             types: &[
@@ -317,7 +309,7 @@ mod tests {
     fn csharp_classes_have_their_methods_lines_and_the_names_they_use() {
         let source = "namespace Shop;\n\npublic class Cart\n{\n    private Billing billing;\n\n    public void Checkout()\n    {\n        billing.Charge(Total());\n    }\n}\n";
 
-        let declarations = Language::of("Cart.cs").unwrap().declarations(source);
+        let declarations = Language::csharp().declarations(source);
 
         let cart = &declarations[0];
         assert_eq!(
@@ -337,7 +329,7 @@ mod tests {
     fn typescript_finds_exported_classes_interfaces_and_functions() {
         let source = "import { Billing } from './billing';\n\nexport interface Item { price: number }\n\nexport class Cart {\n  constructor(private billing: Billing) {}\n  checkout(): void { this.billing.charge(); }\n}\n\nexport function total(items: Item[]) { return 0; }\n";
 
-        let declarations = Language::of("cart.ts").unwrap().declarations(source);
+        let declarations = Language::typescript().declarations(source);
 
         assert_eq!(names(&declarations), vec!["Item", "Cart", "total"]);
         assert_eq!(
@@ -351,7 +343,7 @@ mod tests {
     fn tsx_parses_components() {
         let source = "export function Cart() { return <div>{total()}</div>; }\n";
 
-        let declarations = Language::of("Cart.tsx").unwrap().declarations(source);
+        let declarations = Language::tsx().declarations(source);
 
         assert_eq!(names(&declarations), vec!["Cart"]);
         assert!(declarations[0].called_names.contains("total"));
@@ -361,7 +353,7 @@ mod tests {
     fn managed_cpp_classes_and_out_of_class_methods_are_found() {
         let source = "public ref class Bridge\n{\npublic:\n    void Open() { auto shop = gcnew Shop(); }\n};\n\nvoid Bridge::Close()\n{\n    Shop^ shop = nullptr;\n}\n";
 
-        let declarations = Language::of("Bridge.cpp").unwrap().declarations(source);
+        let declarations = Language::cpp().declarations(source);
 
         assert_eq!(names(&declarations), vec!["Bridge", "Bridge::Close"]);
         assert_eq!(names(&declarations[0].members), vec!["Open"]);
@@ -372,7 +364,7 @@ mod tests {
     fn rust_types_hold_the_methods_of_their_impl_blocks_and_functions_stand_alone() {
         let source = "pub struct Cart;\n\nimpl Cart {\n    pub fn pay(&self) { self.billing.charge(); total(); }\n}\n\npub trait Billing { fn charge(&self); }\n\nimpl Billing for Cart {\n    fn charge(&self) { Receipt::print(); }\n}\n\npub fn total() -> u32 { 0 }\n";
 
-        let declarations = Language::of("cart.rs").unwrap().declarations(source);
+        let declarations = Language::rust().declarations(source);
 
         assert_eq!(names(&declarations), vec!["Cart", "Billing", "total"]);
         assert_eq!(names(&declarations[0].members), vec!["pay", "charge"]);
@@ -389,7 +381,7 @@ mod tests {
     fn rust_impl_blocks_of_a_type_declared_elsewhere_share_one_node_named_without_generics() {
         let source = "impl<T> Shop<T> {\n    fn sell(&self) {}\n}\n\nimpl Display for Shop<u8> {\n    fn fmt(&self) {}\n}\n\nfn open() {}\n";
 
-        let declarations = Language::of("shop.rs").unwrap().declarations(source);
+        let declarations = Language::rust().declarations(source);
 
         assert_eq!(names(&declarations), vec!["open", "Shop"]);
         assert_eq!(names(&declarations[1].members), vec!["sell", "fmt"]);
