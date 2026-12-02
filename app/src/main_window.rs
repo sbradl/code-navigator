@@ -310,7 +310,7 @@ mod tests {
         saver: Rc<SaverSpy>,
         settings: Rc<SettingsSpy>,
         scans: Rc<Cell<u32>>,
-        diffs: Sender<crate::change_feed::Comparison>,
+        diffs: Sender<crate::change_feed::DiffResult>,
         references: Receiver<ReferenceCommit>,
     }
 

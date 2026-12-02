@@ -8,12 +8,12 @@ use use_cases::{Diff, DiffSource, FindChangesUseCase, ReferenceCommit};
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The diff against a reference commit, or why git could not compare.
-pub type Comparison = (ReferenceCommit, Result<Diff, String>);
+pub type DiffResult = (ReferenceCommit, Result<Diff, String>);
 
 /// The diff against the reference commit, delivered whenever it changes and
 /// right after the reference commit changed.
 pub struct ChangeFeed {
-    pub diffs: Receiver<Comparison>,
+    pub diffs: Receiver<DiffResult>,
     pub reference: Sender<ReferenceCommit>,
 }
 
@@ -34,7 +34,7 @@ pub fn watch_changes(source: impl DiffSource + Send + 'static) -> ChangeFeed {
 
 fn poll(
     use_case: FindChangesUseCase,
-    diffs: Sender<Comparison>,
+    diffs: Sender<DiffResult>,
     references: Receiver<ReferenceCommit>,
 ) {
     let mut reference = ReferenceCommit::default();
