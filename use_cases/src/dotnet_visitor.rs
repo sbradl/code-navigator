@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
-use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
+use crate::source_tree::{Owner, SourceFiles, references_by_key, relative};
 use crate::visitor::{follow, split_extension};
 use crate::{File, Graph, NodeId, Visitor};
 
@@ -30,7 +30,7 @@ pub struct DotNetVisitor {
     builder: GraphBuilder,
     projects: Vec<Project>,
     solutions: Vec<Solution>,
-    source_files: Vec<SourceFile>,
+    source_files: SourceFiles,
 }
 
 /// Projects are known by their path, see `path_key`.
@@ -52,7 +52,7 @@ impl Visitor for DotNetVisitor {
         let (name, extension) = split_extension(&file_name);
         let is_project = PROJECT_EXTENSIONS.contains(&extension.as_str());
         if let Some(language) = source_language(&file_name) {
-            return self.add_source_file(folder_path, file, language);
+            return self.source_files.add(folder_path, file, language);
         }
         if !is_project && extension != "sln" && extension != "slnx" {
             return;
@@ -76,12 +76,7 @@ impl Visitor for DotNetVisitor {
             .zip(references)
             .map(|(project, references)| self.add_project_node(project, references, &solution_of))
             .collect();
-        add_source_trees(
-            &mut self.builder,
-            &owners,
-            std::mem::take(&mut self.source_files),
-        );
-        self.builder.graph()
+        self.source_files.graph(self.builder, &owners)
     }
 }
 
@@ -105,15 +100,6 @@ impl DotNetVisitor {
     fn add_solution(&mut self, folder_path: &[String], name: String, projects: Vec<String>) {
         let projects = path_keys(folder_path, projects);
         self.solutions.push(Solution { name, projects });
-    }
-
-    fn add_source_file(&mut self, folder_path: &[String], file: Arc<dyn File>, language: Language) {
-        let folder = folder_path.to_vec();
-        self.source_files.push(SourceFile {
-            folder,
-            file,
-            language,
-        });
     }
 
     /// The solution node of each project path the solutions list; the first solution wins.
@@ -153,20 +139,11 @@ impl DotNetVisitor {
 
 /// Per project, the projects of the repository it references, as indexes into `projects`.
 fn referenced_projects(projects: &[Project]) -> Vec<Vec<usize>> {
-    let index: HashMap<&str, usize> = projects
-        .iter()
-        .enumerate()
-        .map(|(index, project)| (project.path.as_str(), index))
-        .collect();
-    projects
-        .iter()
-        .map(|project| {
-            let references = project.references.iter();
-            references
-                .filter_map(|path| index.get(path.as_str()).copied())
-                .collect()
-        })
-        .collect()
+    references_by_key(
+        projects,
+        |project| project.path.as_str(),
+        |project| project.references.iter().map(String::as_str),
+    )
 }
 
 /// The projects a project references, or a solution lists.

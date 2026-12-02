@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
-use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
+use crate::source_tree::{Owner, SourceFiles, references_by_key, relative};
 use crate::visitor::{folder_name, split_extension};
 use crate::{File, Graph, NodeId, Visitor};
 
@@ -34,7 +34,7 @@ fn source_language(file_name: &str) -> Option<Language> {
 pub struct TypeScriptVisitor {
     builder: GraphBuilder,
     packages: Vec<Package>,
-    source_files: Vec<SourceFile>,
+    source_files: SourceFiles,
 }
 
 struct Package {
@@ -47,7 +47,7 @@ struct Package {
 impl Visitor for TypeScriptVisitor {
     fn visit_file(&mut self, folder_path: &[String], file: Arc<dyn File>) {
         if let Some(language) = source_language(&file.name()) {
-            return self.add_source_file(folder_path, file, language);
+            return self.source_files.add(folder_path, file, language);
         }
         if file.name() != "package.json" {
             return;
@@ -68,12 +68,7 @@ impl Visitor for TypeScriptVisitor {
             .zip(referenced_packages(&packages))
             .map(|(package, references)| self.add_package_node(package, references, &workspaces))
             .collect();
-        add_source_trees(
-            &mut self.builder,
-            &owners,
-            std::mem::take(&mut self.source_files),
-        );
-        self.builder.graph()
+        self.source_files.graph(self.builder, &owners)
     }
 }
 
@@ -86,15 +81,6 @@ impl TypeScriptVisitor {
             workspaces: workspace_patterns(manifest),
         };
         self.packages.push(package);
-    }
-
-    fn add_source_file(&mut self, folder_path: &[String], file: Arc<dyn File>, language: Language) {
-        let folder = folder_path.to_vec();
-        self.source_files.push(SourceFile {
-            folder,
-            file,
-            language,
-        });
     }
 
     /// A node for each package with workspaces.
@@ -139,19 +125,11 @@ impl TypeScriptVisitor {
 
 /// Per package, the packages of the repository it lists, as indexes into `packages`.
 fn referenced_packages(packages: &[Package]) -> Vec<Vec<usize>> {
-    let mut index = std::collections::HashMap::new();
-    for (position, package) in packages.iter().enumerate() {
-        index.entry(package.name.as_str()).or_insert(position);
-    }
-    packages
-        .iter()
-        .map(|package| {
-            let names = package.dependencies.iter();
-            names
-                .filter_map(|name| index.get(name.as_str()).copied())
-                .collect()
-        })
-        .collect()
+    references_by_key(
+        packages,
+        |package| package.name.as_str(),
+        |package| package.dependencies.iter().map(String::as_str),
+    )
 }
 
 /// The node of the first workspace that is the package itself or matches it.

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
-use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
+use crate::source_tree::{Owner, SourceFiles, references_by_key, relative};
 use crate::visitor::{folder_name, follow, split_extension};
 use crate::{File, Graph, NodeId, Visitor};
 
@@ -19,7 +19,7 @@ const PATH_IN_CARGO_TOML: &str = "path in Cargo.toml";
 pub struct RustVisitor {
     builder: GraphBuilder,
     crates: Vec<Crate>,
-    source_files: Vec<SourceFile>,
+    source_files: SourceFiles,
     workspace: Option<Workspace>,
 }
 
@@ -51,12 +51,7 @@ fn source_language(file_name: &str) -> Option<Language> {
 impl Visitor for RustVisitor {
     fn visit_file(&mut self, folder_path: &[String], file: Arc<dyn File>) {
         if let Some(language) = source_language(&file.name()) {
-            let folder = folder_path.to_vec();
-            return self.source_files.push(SourceFile {
-                folder,
-                file,
-                language,
-            });
+            return self.source_files.add(folder_path, file, language);
         }
         if file.name() != "Cargo.toml" {
             return;
@@ -89,12 +84,7 @@ impl Visitor for RustVisitor {
                 references,
             })
             .collect();
-        add_source_trees(
-            &mut self.builder,
-            &owners,
-            std::mem::take(&mut self.source_files),
-        );
-        self.builder.graph()
+        self.source_files.graph(self.builder, &owners)
     }
 }
 
@@ -184,20 +174,11 @@ impl RustVisitor {
 
 /// Per crate, the crates of the repository it lists, as indexes into `crates`.
 fn referenced_crates(crates: &[Crate]) -> Vec<Vec<usize>> {
-    let index: HashMap<&[String], usize> = crates
-        .iter()
-        .enumerate()
-        .map(|(index, each)| (each.folder.as_slice(), index))
-        .collect();
-    crates
-        .iter()
-        .map(|each| {
-            let folders = each.dependencies.iter();
-            folders
-                .filter_map(|folder| index.get(folder.as_slice()).copied())
-                .collect()
-        })
-        .collect()
+    references_by_key(
+        crates,
+        |each| each.folder.as_slice(),
+        |each| each.dependencies.iter().map(Vec::as_slice),
+    )
 }
 
 /// A member is a path or a glob pattern like `crates/*`; an invalid pattern matches nothing.

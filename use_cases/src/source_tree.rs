@@ -1,14 +1,36 @@
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::thread;
 
 use std::sync::Arc;
 
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::{Declaration, Language};
-use crate::{File, NodeId, SourceLocation};
+use crate::{File, Graph, NodeId, SourceLocation};
+
+/// The source files a visitor finds, to place beneath their owners once all owners are known.
+#[derive(Default)]
+pub(crate) struct SourceFiles(Vec<SourceFile>);
+
+impl SourceFiles {
+    pub fn add(&mut self, folder_path: &[String], file: Arc<dyn File>, language: Language) {
+        let folder = folder_path.to_vec();
+        self.0.push(SourceFile {
+            folder,
+            file,
+            language,
+        });
+    }
+
+    /// The graph, with every file beneath its owner; see `add_source_trees`.
+    pub fn graph(self, mut builder: GraphBuilder, owners: &[Owner]) -> Graph {
+        add_source_trees(&mut builder, owners, self.0);
+        builder.graph()
+    }
+}
 
 /// A source file found while walking the repository.
-pub(crate) struct SourceFile {
+struct SourceFile {
     /// From the repository's folder down, starting with its name.
     pub folder: Vec<String>,
     pub file: Arc<dyn File>,
@@ -32,16 +54,36 @@ pub(crate) struct Owner {
     pub references: Vec<usize>,
 }
 
+/// Per item, the positions of the items it lists, matched by key; the first item with a key wins.
+pub(crate) fn references_by_key<'a, T, K, Listed>(
+    items: &'a [T],
+    key: impl Fn(&'a T) -> &'a K,
+    listed: impl Fn(&'a T) -> Listed,
+) -> Vec<Vec<usize>>
+where
+    K: Hash + Eq + ?Sized + 'a,
+    Listed: IntoIterator<Item = &'a K>,
+{
+    let mut position_of = HashMap::new();
+    for (position, item) in items.iter().enumerate() {
+        position_of.entry(key(item)).or_insert(position);
+    }
+    items
+        .iter()
+        .map(|item| {
+            let keys = listed(item).into_iter();
+            keys.filter_map(|key| position_of.get(key).copied())
+                .collect()
+        })
+        .collect()
+}
+
 /// Adds every file beneath the owner whose folder holds it most closely, with
 /// the folders between, and the classes, functions and methods in the file.
 /// Names used in the code lead to classes, and calls to functions and methods,
 /// of the owner itself or of the owners it references, directly or through
 /// others; the owner's own come first, and a call that could mean two methods counts for none.
-pub(crate) fn add_source_trees(
-    builder: &mut GraphBuilder,
-    owners: &[Owner],
-    files: Vec<SourceFile>,
-) {
+fn add_source_trees(builder: &mut GraphBuilder, owners: &[Owner], files: Vec<SourceFile>) {
     let mut tree = SourceTree {
         builder,
         folders: HashMap::new(),
