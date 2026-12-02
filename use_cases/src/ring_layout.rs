@@ -6,12 +6,15 @@ const INNER_SHARE: f32 = 0.78;
 /// Up to this many children share one ring; more fill the circle in a spiral.
 const RING_LIMIT: usize = 8;
 
-/// Top-level nodes on a ring; children inside their parent, on a ring or in a sunflower spiral.
+/// Nodes on a ring, or, when there are many, in a sunflower spiral; children inside their parent.
 pub struct RingLayout;
 
 impl GraphLayout for RingLayout {
     fn place(&self, radii: &[f32]) -> Vec<(f32, f32)> {
         let largest = radii.iter().copied().fold(0.0, f32::max);
+        if radii.len() > RING_LIMIT {
+            return sunflower(radii.len(), disc_radius(radii.len(), largest)).1;
+        }
         (0..radii.len())
             .map(|index| position(index, radii.len(), largest))
             .collect()
@@ -65,6 +68,11 @@ fn position(index: usize, count: usize, largest_radius: f32) -> (f32, f32) {
         return (0.0, 0.0);
     }
     on_circle(index, count, ring_radius(count, largest_radius))
+}
+
+/// The disc whose sunflower circles are as large as the largest node plus half the gap.
+fn disc_radius(count: usize, largest_radius: f32) -> f32 {
+    (largest_radius + GAP_BETWEEN_NEIGHBORS / 2.0) * ((count as f32).sqrt() + 1.0) / 0.68
 }
 
 /// Neighbors sit one chord apart: two of the largest radii plus the gap.
@@ -121,6 +129,18 @@ mod tests {
                     (a.0 - b.0).hypot(a.1 - b.1) >= 2.0 * radius,
                     "{count}: overlap"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn many_circles_fill_a_disc_without_overlap() {
+        let places = RingLayout.place(&[80.0; 50]);
+        let ring = ring_radius(50, 80.0);
+        for (index, a) in places.iter().enumerate() {
+            assert!(a.0.hypot(a.1) < ring, "farther out than a ring");
+            for b in &places[index + 1..] {
+                assert!((a.0 - b.0).hypot(a.1 - b.1) >= 160.0, "overlap");
             }
         }
     }
