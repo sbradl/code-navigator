@@ -139,7 +139,7 @@ fn window_on(root: &Path) -> Harness<'static, MainWindow> {
         .with_render_cursor(false)
         .build_eframe(|_| window);
     let started = Instant::now();
-    while harness.query_by_label_contains("changed files").is_none() {
+    while harness.query_by_label_contains("scanned in").is_none() {
         assert!(started.elapsed() < Duration::from_secs(30), "scan and diff");
         harness.step();
         std::thread::sleep(Duration::from_millis(20));

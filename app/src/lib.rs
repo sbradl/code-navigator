@@ -3,6 +3,7 @@ const APP_NAME: &str = "code navigator";
 mod change_feed;
 mod comparison;
 mod diff_panel;
+mod diff_rows;
 mod editor_settings_file;
 mod editor_window;
 mod error_message;

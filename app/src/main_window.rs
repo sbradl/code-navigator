@@ -93,7 +93,8 @@ impl eframe::App for MainWindow {
             self.choose(editor);
         }
         let graph_actions = CentralPanel::default()
-            .frame(Frame::NONE)
+            // the panel's colour without its margin, so the graph reaches the edges
+            .frame(Frame::central_panel(&ui.style()).inner_margin(0))
             .show(ui, |ui| self.show_graph(ui))
             .inner;
         self.show_diff_button(ui);
