@@ -124,6 +124,19 @@ impl TopBar {
             Some(commit) => commit.label(),
             None => format!("{} commits of the last week", matching.len()),
         };
+        let picked = self.show_commit_list(ui, shown, matching);
+        let commit = picked?;
+        self.picked = Some(commit.clone());
+        ReferenceCommit::specific(&commit.hash).ok()
+    }
+
+    /// The commit clicked in the list, if any.
+    fn show_commit_list(
+        &self,
+        ui: &mut Ui,
+        shown: String,
+        matching: Vec<&Commit>,
+    ) -> Option<Commit> {
         let mut picked = None;
         ComboBox::from_label("Commit")
             .selected_text(shown)
@@ -138,9 +151,7 @@ impl TopBar {
                     }
                 }
             });
-        let commit = picked?;
-        self.picked = Some(commit.clone());
-        ReferenceCommit::specific(&commit.hash).ok()
+        picked
     }
 }
 

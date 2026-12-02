@@ -36,6 +36,26 @@ impl ShowGraphUseCase {
             .iter()
             .map(|node| node_view_model(node, changed[node.id], &shown))
             .collect();
+        let top_level = self.place_top_level(graph, &shown, &mut nodes);
+        GraphViewModel { nodes, top_level }
+    }
+
+    /// The lines between the shown nodes, counting every dependency beneath them.
+    pub fn dependencies(&self, graph: &Graph, shown: &[usize]) -> Vec<DependencyViewModel> {
+        graph
+            .dependencies_between(shown)
+            .into_iter()
+            .map(|(from, to, count)| dependency_view_model(shown[from], shown[to], count))
+            .collect()
+    }
+
+    /// Places the shown top-level nodes, and their children inside them, in connected order.
+    fn place_top_level(
+        &self,
+        graph: &Graph,
+        shown: &[bool],
+        nodes: &mut [NodeViewModel],
+    ) -> Vec<usize> {
         let siblings = graph.dependencies_between_siblings();
         let top_level: Vec<usize> = graph
             .children_of(None)
@@ -47,18 +67,9 @@ impl ShowGraphUseCase {
         for ((node, radius), (x, y)) in top_level.iter().zip(&radii).zip(self.layout.place(&radii))
         {
             (nodes[*node].x, nodes[*node].y, nodes[*node].radius) = (x, y, *radius);
-            self.place_children(&mut nodes, *node, &siblings);
+            self.place_children(nodes, *node, &siblings);
         }
-        GraphViewModel { nodes, top_level }
-    }
-
-    /// The lines between the shown nodes, counting every dependency beneath them.
-    pub fn dependencies(&self, graph: &Graph, shown: &[usize]) -> Vec<DependencyViewModel> {
-        graph
-            .dependencies_between(shown)
-            .into_iter()
-            .map(|(from, to, count)| dependency_view_model(shown[from], shown[to], count))
-            .collect()
+        top_level
     }
 
     fn place_children(&self, nodes: &mut [NodeViewModel], parent: usize, siblings: &Siblings) {

@@ -74,22 +74,32 @@ impl Graph {
             .iter()
             .filter(|node| !node.dependencies.is_empty())
         {
-            let Some(from) = self.shown_as(node.id, &index) else {
-                continue;
-            };
-            for dependency in &node.dependencies {
-                match self.shown_as(dependency.target, &index) {
-                    Some(to) if to != from => {
-                        *counts.entry((from, to)).or_default() += dependency.count
-                    }
-                    _ => {}
-                }
-            }
+            self.count_dependencies(node, &index, &mut counts);
         }
         counts
             .into_iter()
             .map(|((from, to), count)| (from, to, count))
             .collect()
+    }
+
+    /// Adds the dependencies of `node` to `counts`, between the shown nodes they count for.
+    fn count_dependencies(
+        &self,
+        node: &Node,
+        index: &HashMap<usize, usize>,
+        counts: &mut BTreeMap<(usize, usize), usize>,
+    ) {
+        let Some(from) = self.shown_as(node.id, index) else {
+            return;
+        };
+        for dependency in &node.dependencies {
+            match self.shown_as(dependency.target, index) {
+                Some(to) if to != from => {
+                    *counts.entry((from, to)).or_default() += dependency.count
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Per parent (`None` for the top level), the dependencies between its children,

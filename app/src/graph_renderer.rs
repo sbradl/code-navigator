@@ -1,6 +1,6 @@
 use eframe::egui::{
-    Align2, Color32, FontId, Label, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Vec2,
-    pos2,
+    Align2, Color32, FontId, Label, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
+    Ui, Vec2, pos2,
 };
 use use_cases::{DependencyViewModel, GraphViewModel, NodeViewModel};
 
@@ -44,7 +44,7 @@ pub struct GraphRenderer {
     /// Where the view is gliding to: a node, or `None` for the whole graph. Its camera is
     /// worked out anew every frame, as a new layout may move the node.
     target: Option<Option<usize>>,
-    lines: (Vec<usize>, Vec<DependencyViewModel>),
+    lines: Lines,
     /// The open nodes around the middle of the view, from the top level down.
     location: Vec<usize>,
     view_size: Vec2,
@@ -55,6 +55,13 @@ pub struct GraphRenderer {
 struct Camera {
     center: Pos2,
     scale: f32,
+}
+
+/// The lines between the nodes shown, kept until other nodes show.
+#[derive(Default)]
+struct Lines {
+    shown: Vec<usize>,
+    dependencies: Vec<DependencyViewModel>,
 }
 
 /// The nodes of one frame: open ones show their children, shown ones are drawn filled.
@@ -70,7 +77,7 @@ impl GraphRenderer {
             view_model,
             camera: None,
             target: None,
-            lines: (Vec::new(), Vec::new()),
+            lines: Lines::default(),
             location: Vec::new(),
             view_size: Vec2::splat(600.0),
         }
@@ -79,7 +86,7 @@ impl GraphRenderer {
     /// Keeps the view where it is.
     pub fn replace(&mut self, view_model: GraphViewModel) {
         self.view_model = view_model;
-        self.lines = (Vec::new(), Vec::new());
+        self.lines = Lines::default();
     }
 
     pub fn location(&self) -> &[usize] {
@@ -195,8 +202,11 @@ impl GraphRenderer {
         shown: &[usize],
         dependencies: &dyn Fn(&[usize]) -> Vec<DependencyViewModel>,
     ) {
-        if self.lines.0 != shown {
-            self.lines = (shown.to_vec(), dependencies(shown));
+        if self.lines.shown != shown {
+            self.lines = Lines {
+                shown: shown.to_vec(),
+                dependencies: dependencies(shown),
+            };
         }
     }
 
@@ -222,7 +232,20 @@ impl GraphRenderer {
         area: Rect,
         selected: &[usize],
     ) -> Vec<GraphAction> {
-        let painter = ui.painter_at(area);
+        let mut actions = self.draw_open_nodes(ui, frame, camera, area, selected);
+        self.draw_lines(&ui.painter_at(area), camera, area, selected);
+        actions.extend(self.draw_shown_nodes(ui, frame, camera, area, selected));
+        actions
+    }
+
+    fn draw_open_nodes(
+        &self,
+        ui: &mut Ui,
+        frame: &Frame,
+        camera: Camera,
+        area: Rect,
+        selected: &[usize],
+    ) -> Vec<GraphAction> {
         let mut actions = Vec::new();
         for (node, openness) in &frame.open {
             let view_model = &self.view_model.nodes[*node];
@@ -236,15 +259,31 @@ impl GraphRenderer {
             );
             actions.extend(node_actions(&response, view_model));
         }
+        actions
+    }
+
+    /// Lines that do not touch the selection, or a node inside it, fade.
+    fn draw_lines(&self, painter: &Painter, camera: Camera, area: Rect, selected: &[usize]) {
         let focus = self.beneath(selected);
-        for line in &self.lines.1 {
+        for line in &self.lines.dependencies {
             let touches_focus = focus.contains(&line.from) || focus.contains(&line.to);
             let colour = match focus.is_empty() || touches_focus {
                 true => LINE_COLOR,
                 false => FADED_LINE_COLOR,
             };
-            self.draw_line(&painter, line, camera, area, colour);
+            self.draw_line(painter, line, camera, area, colour);
         }
+    }
+
+    fn draw_shown_nodes(
+        &self,
+        ui: &mut Ui,
+        frame: &Frame,
+        camera: Camera,
+        area: Rect,
+        selected: &[usize],
+    ) -> Vec<GraphAction> {
+        let mut actions = Vec::new();
         for node in &frame.shown {
             let view_model = &self.view_model.nodes[*node];
             if let Some(response) = draw_node(
@@ -275,7 +314,7 @@ impl GraphRenderer {
 
     fn incoming(&self, node: usize) -> usize {
         self.lines
-            .1
+            .dependencies
             .iter()
             .filter(|line| line.to == node)
             .map(|line| line.count)
@@ -286,43 +325,48 @@ impl GraphRenderer {
     /// lines both ways between two nodes sit side by side.
     fn draw_line(
         &self,
-        painter: &eframe::egui::Painter,
+        painter: &Painter,
         line: &DependencyViewModel,
         camera: Camera,
         area: Rect,
         colour: Color32,
     ) {
-        let (from, to) = (
-            &self.view_model.nodes[line.from],
-            &self.view_model.nodes[line.to],
-        );
-        let (start, end) = (
-            camera.to_screen(pos2(from.x, from.y), area),
-            camera.to_screen(pos2(to.x, to.y), area),
-        );
+        let from = &self.view_model.nodes[line.from];
+        let to = &self.view_model.nodes[line.to];
+        let start = camera.to_screen(pos2(from.x, from.y), area);
+        let end = camera.to_screen(pos2(to.x, to.y), area);
         let direction = (end - start).normalized();
         let beside = direction.rot90() * 3.0;
         let start = start + direction * from.radius * camera.scale + beside;
         let end = end - direction * to.radius * camera.scale + beside;
         painter.line_segment([start, end], Stroke::new(line.width, colour));
-        let back = end - direction * ARROW_LENGTH;
-        let side = direction.rot90() * (ARROW_LENGTH / 2.0 + line.width);
-        painter.add(Shape::convex_polygon(
-            vec![end, back + side, back - side],
-            colour,
-            Stroke::NONE,
-        ));
+        draw_arrow_head(painter, end, direction, line.width, colour);
         if line.count > 1 {
             let middle = start + (end - start) / 2.0 + beside * 4.0;
-            painter.text(
-                middle,
-                Align2::CENTER_CENTER,
-                line.count.to_string(),
-                FontId::proportional(LINE_COUNT_SIZE),
-                colour,
-            );
+            draw_count(painter, middle, line.count, colour);
         }
     }
+}
+
+/// Points along `direction` to `tip`, wider for thicker lines.
+fn draw_arrow_head(painter: &Painter, tip: Pos2, direction: Vec2, width: f32, colour: Color32) {
+    let back = tip - direction * ARROW_LENGTH;
+    let side = direction.rot90() * (ARROW_LENGTH / 2.0 + width);
+    painter.add(Shape::convex_polygon(
+        vec![tip, back + side, back - side],
+        colour,
+        Stroke::NONE,
+    ));
+}
+
+fn draw_count(painter: &Painter, at: Pos2, count: usize, colour: Color32) {
+    painter.text(
+        at,
+        Align2::CENTER_CENTER,
+        count.to_string(),
+        FontId::proportional(LINE_COUNT_SIZE),
+        colour,
+    );
 }
 
 impl Camera {
@@ -410,42 +454,66 @@ fn draw_node(
     if !area.intersects(bounds) {
         return None;
     }
+    let circle = draw_circle(ui, node, area, bounds, selected);
+    if radius < NAME_MIN_RADIUS {
+        return Some(circle.on_hover_text(&node.name));
+    }
+    let size = font_size(radius * 0.18, NAME_SIZES);
+    let name = draw_name(ui, node, bounds, size, incoming);
+    if let Some(detail) = node.detail.as_ref().filter(|_| radius > 40.0) {
+        draw_detail(ui, detail, bounds, size);
+    }
+    Some(circle | name)
+}
+
+fn draw_circle(
+    ui: &mut Ui,
+    node: &NodeViewModel,
+    area: Rect,
+    bounds: Rect,
+    selected: bool,
+) -> Response {
     ui.painter_at(area).circle(
-        center,
-        radius,
+        bounds.center(),
+        bounds.width() / 2.0,
         colour(node, 1.0),
         outline(selected, colour(node, 1.0)),
     );
-    let circle_response = ui.interact(
+    ui.interact(
         bounds,
         ui.scope_id().with(("node", node.id)),
         Sense::click(),
+    )
+}
+
+/// The hover text sits on the name: on the bare circle it would become the circle's accessible name.
+fn draw_name(
+    ui: &mut Ui,
+    node: &NodeViewModel,
+    bounds: Rect,
+    size: f32,
+    incoming: usize,
+) -> Response {
+    ui.put(
+        bounds,
+        Label::new(RichText::new(&node.name).size(size))
+            .sense(Sense::click())
+            .selectable(false),
+    )
+    .on_hover_text(hover_text(node, Some(incoming)))
+}
+
+/// Just below the name.
+fn draw_detail(ui: &mut Ui, detail: &str, bounds: Rect, name_size: f32) {
+    let detail_size = (name_size * 0.75).max(12.0);
+    let below = Rect::from_center_size(
+        bounds.center() + Vec2::new(0.0, name_size + 2.0),
+        Vec2::new(bounds.width(), detail_size + 2.0),
     );
-    if radius < NAME_MIN_RADIUS {
-        return Some(circle_response.on_hover_text(&node.name));
-    }
-    let size = font_size(radius * 0.18, NAME_SIZES);
-    // the hover text sits on the name: on the bare circle it would become the circle's accessible name
-    let label = ui
-        .put(
-            bounds,
-            Label::new(RichText::new(&node.name).size(size))
-                .sense(Sense::click())
-                .selectable(false),
-        )
-        .on_hover_text(hover_text(node, Some(incoming)));
-    if let Some(detail) = node.detail.as_ref().filter(|_| radius > 40.0) {
-        let detail_size = (size * 0.75).max(12.0);
-        let below = Rect::from_center_size(
-            center + Vec2::new(0.0, size + 2.0),
-            Vec2::new(2.0 * radius, detail_size + 2.0),
-        );
-        ui.put(
-            below,
-            Label::new(RichText::new(detail).size(detail_size)).selectable(false),
-        );
-    }
-    Some(circle_response | label)
+    ui.put(
+        below,
+        Label::new(RichText::new(detail).size(detail_size)).selectable(false),
+    );
 }
 
 fn font_size(wanted: f32, (smallest, largest): (f32, f32)) -> f32 {

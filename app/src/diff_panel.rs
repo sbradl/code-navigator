@@ -61,16 +61,7 @@ impl DiffPanel {
     fn show_filters(&mut self, ui: &mut Ui, diff: &Diff) {
         ui.horizontal(|ui| {
             let before = self.path.clone();
-            let shown = self.path.as_deref().unwrap_or(ALL_CHANGES).to_string();
-            ComboBox::from_label("File or folder")
-                .selected_text(shown)
-                .width(300.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.path, None, ALL_CHANGES);
-                    for path in diff.paths() {
-                        ui.selectable_value(&mut self.path, Some(path.clone()), path);
-                    }
-                });
+            self.show_path_choice(ui, diff);
             if !self.nodes.is_empty()
                 && ui
                     .button(format!("{} nodes only - show all", self.nodes.len()))
@@ -83,6 +74,19 @@ impl DiffPanel {
                 self.refresh();
             }
         });
+    }
+
+    fn show_path_choice(&mut self, ui: &mut Ui, diff: &Diff) {
+        let shown = self.path.as_deref().unwrap_or(ALL_CHANGES).to_string();
+        ComboBox::from_label("File or folder")
+            .selected_text(shown)
+            .width(300.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.path, None, ALL_CHANGES);
+                for path in diff.paths() {
+                    ui.selectable_value(&mut self.path, Some(path.clone()), path);
+                }
+            });
     }
 }
 

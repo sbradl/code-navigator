@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::{Graph, Node};
+use crate::{Dependency, Graph, Node};
 
 /// The graph as JSON, to see why nodes depend on each other: every node with
 /// its path and source location, and every dependency the scan found, with the
@@ -24,17 +24,21 @@ impl ExportGraphUseCase {
                     .map(move |dependency| (node, dependency))
             })
             .map(|(node, dependency)| {
-                json!({
-                    "from": path(node.id),
-                    "to": path(dependency.target),
-                    "count": dependency.count,
-                    "because of": dependency.reasons,
-                })
+                dependency_json(dependency, path(node.id), path(dependency.target))
             })
             .collect();
         let export = json!({ "nodes": nodes, "dependencies": dependencies });
         serde_json::to_string_pretty(&export).unwrap_or_default()
     }
+}
+
+fn dependency_json(dependency: &Dependency, from: String, to: String) -> Value {
+    json!({
+        "from": from,
+        "to": to,
+        "count": dependency.count,
+        "because of": dependency.reasons,
+    })
 }
 
 fn node_json(node: &Node, path: String) -> Value {
@@ -54,7 +58,6 @@ fn node_json(node: &Node, path: String) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Dependency;
 
     #[test]
     fn a_dependency_shows_its_ends_by_path_and_why() {
