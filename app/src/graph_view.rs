@@ -45,11 +45,12 @@ impl GraphView {
     }
 
     fn lay_out(&mut self, graph: &Graph, diff: Option<&Diff>) {
-        let diff = diff.cloned().unwrap_or_default();
+        let nothing_changed = Diff::default();
+        let diff = diff.unwrap_or(&nothing_changed);
         let started = Instant::now();
         let view_model = self
             .show_graph
-            .handle(graph, &diff, self.restriction.as_deref());
+            .handle(graph, diff, self.restriction.as_deref());
         self.layout_took = started.elapsed();
         match &mut self.renderer {
             Some(renderer) => renderer.replace(view_model),
