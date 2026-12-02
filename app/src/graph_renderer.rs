@@ -57,13 +57,22 @@ pub enum GraphAction {
 pub struct GraphRenderer {
     view_model: GraphViewModel,
     camera: Option<Camera>,
-    /// Where the view is gliding to: a node, or `None` for the whole graph. Its camera is
-    /// worked out anew every frame, as a new layout may move the node.
-    target: Option<Option<NodeId>>,
+    /// Where the view is gliding to. Its camera is worked out anew every frame,
+    /// as a new layout may move the nodes.
+    target: Option<Target>,
     lines: Lines,
     /// The open nodes around the middle of the view, from the top level down.
     location: Vec<NodeId>,
     view_size: Vec2,
+}
+
+/// What the view glides to.
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    WholeGraph,
+    Node(NodeId),
+    /// All changed nodes, the innermost of them.
+    Changes,
 }
 
 /// `scale` screen points per graph unit; `center` is the graph point in the middle of the view.
@@ -128,7 +137,12 @@ impl GraphRenderer {
 
     /// Moves the view smoothly onto `node`, or onto the whole graph.
     pub fn zoom_to(&mut self, node: Option<NodeId>) {
-        self.target = Some(node);
+        self.target = Some(node.map_or(Target::WholeGraph, Target::Node));
+    }
+
+    /// Moves the view smoothly so that all changed nodes show, or the whole graph if none changed.
+    pub fn zoom_to_changes(&mut self) {
+        self.target = Some(Target::Changes);
     }
 
     /// `dependencies` gives the lines between the nodes shown.
@@ -147,7 +161,9 @@ impl GraphRenderer {
         self.view_size = area.size();
         draw_background(&ui.painter_at(area), area);
         self.move_camera(ui, area, &background);
-        let camera = self.camera.unwrap_or_else(|| self.camera_on(None));
+        let camera = self
+            .camera
+            .unwrap_or_else(|| self.camera_on(Target::WholeGraph));
         let frame = self.frame(camera, area);
         self.update_lines(&frame.shown, dependencies);
         self.location = self.location_at(&frame, camera, area);
@@ -160,7 +176,9 @@ impl GraphRenderer {
     }
 
     fn move_camera(&mut self, ui: &Ui, area: Rect, background: &Response) {
-        let mut camera = self.camera.unwrap_or_else(|| self.camera_on(None));
+        let mut camera = self
+            .camera
+            .unwrap_or_else(|| self.camera_on(Target::WholeGraph));
         let (wheel, pinch) = ui.input(|input| (input.smooth_scroll_delta.y, input.zoom_delta()));
         let factor = pinch * (wheel * WHEEL_ZOOM).exp();
         if background.contains_pointer() && factor != 1.0 {
@@ -174,25 +192,73 @@ impl GraphRenderer {
             camera.center -= background.drag_delta() / camera.scale;
             self.target = None;
         }
-        if let Some(node) = self.target {
-            let target = self.camera_on(node);
-            camera = camera.toward(target);
-            self.target = (camera != target).then_some(node);
+        if let Some(target) = self.target {
+            let goal = self.camera_on(target);
+            camera = camera.toward(goal);
+            self.target = (camera != goal).then_some(target);
             ui.ctx().request_repaint();
         }
         self.camera = Some(camera);
     }
 
-    /// The camera showing `node`, or the whole graph, with a small margin.
-    fn camera_on(&self, node: Option<NodeId>) -> Camera {
-        let bounds = match node {
-            Some(node) => circle(&self.view_model.nodes[node]),
-            None => self.bounds(),
-        };
+    /// The camera showing the target, with a small margin.
+    fn camera_on(&self, target: Target) -> Camera {
+        match target {
+            Target::Node(node) => self.fitting(circle(&self.view_model.nodes[node])),
+            Target::Changes => self.camera_on_changes(),
+            Target::WholeGraph => self.fitting(self.bounds()),
+        }
+    }
+
+    /// Shows `bounds` whole, with a small margin.
+    fn fitting(&self, bounds: Rect) -> Camera {
         let size = self.view_size;
         Camera {
             center: bounds.center(),
             scale: (size.x / bounds.width()).min(size.y / bounds.height()) * 0.95,
+        }
+    }
+
+    /// Fits the innermost changed nodes. Zoomed out that far, some may still sit
+    /// inside closed nodes, whose larger circles then need fitting instead:
+    /// repeated until the circles drawn fit; the whole graph when nothing changed.
+    fn camera_on_changes(&self) -> Camera {
+        let mut camera = self.fitting(self.bounds_of_changes(f32::INFINITY));
+        for _ in 0..10 {
+            let wider = self.fitting(self.bounds_of_changes(camera.scale));
+            if wider.scale >= camera.scale * 0.999 {
+                return wider;
+            }
+            camera = wider;
+        }
+        camera
+    }
+
+    /// Around the changed nodes drawn at `scale`, from the top level down: an open
+    /// node is drawn through its changed children, if it has any.
+    fn bounds_of_changes(&self, scale: f32) -> Rect {
+        let nodes = &self.view_model.nodes;
+        let mut bounds = Rect::NOTHING;
+        let mut waiting = self.view_model.top_level.clone();
+        while let Some(node) = waiting.pop() {
+            let node = &nodes[node];
+            let changed_children: Vec<NodeId> = node
+                .children
+                .iter()
+                .copied()
+                .filter(|child| nodes[*child].changed)
+                .collect();
+            if !node.changed {
+                continue;
+            }
+            match node.radius * scale >= OPEN_START && !changed_children.is_empty() {
+                true => waiting.extend(changed_children),
+                false => bounds = bounds.union(circle(node)),
+            }
+        }
+        match bounds.is_positive() {
+            true => bounds,
+            false => self.bounds(),
         }
     }
 
@@ -801,6 +867,37 @@ mod tests {
         });
         harness.run();
         (harness, actions)
+    }
+
+    /// Two changed files far apart, each holding one changed class.
+    fn two_changed_files() -> GraphViewModel {
+        let changed =
+            |id: usize, name: &str, x: f32, radius: f32, children: Vec<NodeId>| NodeViewModel {
+                changed: true,
+                children,
+                ..node(id, name, x, radius)
+            };
+        GraphViewModel {
+            nodes: PerNode(vec![
+                changed(0, "left.ts", -10.0, 3.0, vec![NodeId(1)]),
+                changed(1, "Left", -10.0, 1.5, vec![]),
+                changed(2, "right.ts", 10.0, 3.0, vec![NodeId(3)]),
+                changed(3, "Right", 10.0, 1.5, vec![]),
+            ]),
+            top_level: vec![NodeId(0), NodeId(2)],
+        }
+    }
+
+    #[test]
+    fn zooming_to_changes_fits_the_closed_files_when_their_classes_would_not_show() {
+        let mut renderer = GraphRenderer::new(two_changed_files());
+        renderer.view_size = Vec2::new(600.0, 600.0);
+
+        let camera = renderer.camera_on(Target::Changes);
+
+        // fitting the classes alone leaves the files closed, so the files must fit: 2 · (10 + 3) wide
+        assert!((camera.scale - 600.0 * 0.95 / 26.0).abs() < 0.01);
+        assert_eq!(camera.center, pos2(0.0, 0.0));
     }
 
     #[test]

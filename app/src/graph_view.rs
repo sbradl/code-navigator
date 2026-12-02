@@ -11,6 +11,8 @@ pub struct GraphView {
     selected: Vec<NodeId>,
     /// The nodes shown besides the changed ones; `None` shows all.
     restriction: Option<Vec<NodeId>>,
+    /// Shows only the changed nodes, and zooms to them whenever the changes change.
+    following_changes: bool,
     renderer: Option<GraphRenderer>,
     /// The graph, diff or restriction changed since the renderer last got a view model.
     outdated: bool,
@@ -23,6 +25,7 @@ impl Default for GraphView {
         Self {
             selected: Vec::new(),
             restriction: None,
+            following_changes: false,
             renderer: None,
             outdated: true,
             layout_took: Duration::ZERO,
@@ -48,13 +51,22 @@ impl GraphView {
         let nothing_changed = Diff::default();
         let diff = diff.unwrap_or(&nothing_changed);
         let started = Instant::now();
-        let view_model = self
-            .show_graph
-            .handle(graph, diff, self.restriction.as_deref());
+        let restriction = match self.following_changes {
+            true => Some(&[][..]),
+            false => self.restriction.as_deref(),
+        };
+        let view_model = self.show_graph.handle(graph, diff, restriction);
         self.layout_took = started.elapsed();
-        match &mut self.renderer {
-            Some(renderer) => renderer.replace(view_model),
-            None => self.renderer = Some(GraphRenderer::new(view_model)),
+        let renderer = match &mut self.renderer {
+            Some(renderer) => {
+                renderer.replace(view_model);
+                renderer
+            }
+            None => self.renderer.insert(GraphRenderer::new(view_model)),
+        };
+        // a new layout follows a change of the graph, the diff or the mode
+        if self.following_changes {
+            renderer.zoom_to_changes();
         }
     }
 
@@ -113,6 +125,17 @@ impl GraphView {
         self.restriction.is_some()
     }
 
+    pub fn following_changes(&self) -> bool {
+        self.following_changes
+    }
+
+    /// Showing only the changed nodes ends a restriction; stopping shows all nodes again.
+    pub fn follow_changes(&mut self, following: bool) {
+        self.following_changes = following;
+        self.restriction = None;
+        self.outdated = true;
+    }
+
     /// Shows only the node, and the selected nodes when it is one of them, besides the changed ones.
     pub fn restrict_to(&mut self, node: NodeId) {
         let nodes = match self.selected.contains(&node) {
@@ -123,8 +146,10 @@ impl GraphView {
         self.zoom_to(Some(node));
     }
 
+    /// Ends following the changes.
     pub fn restrict(&mut self, nodes: Option<Vec<NodeId>>) {
         self.restriction = nodes;
+        self.following_changes = false;
         self.outdated = true;
     }
 }

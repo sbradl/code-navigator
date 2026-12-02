@@ -12,6 +12,8 @@ pub enum TopBarAction {
     ShowAll,
     ChooseEditor,
     ExportGraph,
+    /// Show only the changed nodes and keep them in view, or stop.
+    FollowChanges(bool),
 }
 
 /// What the buttons depend on.
@@ -21,6 +23,7 @@ pub struct State<'a> {
     /// The commits of the last week, to pick a specific reference commit from.
     pub commits: &'a [Commit],
     pub restricted: bool,
+    pub following_changes: bool,
     pub diff_shown: bool,
     /// How long each step of the last scan and layout took, shown on hovering the status.
     pub timings: &'a str,
@@ -68,6 +71,7 @@ impl TopBar {
         ui.horizontal(|ui| show_path(ui, path, &mut actions));
         ui.horizontal(|ui| {
             actions.extend(self.show_reference_commit(ui, state.commits));
+            actions.extend(show_follow_changes(ui, state.following_changes));
             actions.extend(show_buttons(ui, state));
             if let Some(busy) = state.busy {
                 ui.spinner();
@@ -155,6 +159,13 @@ impl TopBar {
             });
         picked
     }
+}
+
+fn show_follow_changes(ui: &mut Ui, following: bool) -> Option<TopBarAction> {
+    ui.selectable_label(following, "Follow changes")
+        .on_hover_text("Shows only the changed nodes and keeps them in view as they change")
+        .clicked()
+        .then_some(TopBarAction::FollowChanges(!following))
 }
 
 fn show_buttons(ui: &mut Ui, state: State<'_>) -> Vec<TopBarAction> {

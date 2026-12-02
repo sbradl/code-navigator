@@ -132,6 +132,7 @@ impl MainWindow {
         let state = crate::top_bar::State {
             selected: self.view.selected().len(),
             restricted: self.view.restricted(),
+            following_changes: self.view.following_changes(),
             diff_shown: self.diff_panel.open,
             timings: &timings,
             busy: busy.as_deref(),
@@ -163,6 +164,7 @@ impl MainWindow {
             TopBarAction::ShowAll => self.view.restrict(None),
             TopBarAction::ChooseEditor => self.editor_window.open(&self.editor),
             TopBarAction::ExportGraph => self.export_graph(),
+            TopBarAction::FollowChanges(following) => self.view.follow_changes(following),
         }
     }
 
@@ -246,6 +248,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::sync::mpsc::{self, Sender};
 
+    use eframe::egui::Event;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use use_cases::{Commit, Diff, Node, PerNode, ReferenceCommit, ScanReport, SourceLocation};
@@ -586,6 +589,73 @@ mod tests {
 
         assert_eq!(harness.state().comparison.commits().len(), 3);
         assert_eq!(world.scans.get(), 1);
+    }
+
+    /// Following the changes of `CHANGE`, which touches Cart.cs in shop.
+    fn following_changes() -> (Harness<'static, MainWindow>, World) {
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
+        world
+            .diffs
+            .send(diff_result(
+                ReferenceCommit::LastCommit,
+                Diff::parse(CHANGE),
+            ))
+            .unwrap();
+        let mut harness = harness(window);
+        harness.get_by_label("Follow changes").click();
+        // the view glides there over several frames
+        harness.run_steps(60);
+        (harness, world)
+    }
+
+    fn zoom_far_out(harness: &mut Harness<'static, MainWindow>) {
+        for _ in 0..5 {
+            let middle = eframe::egui::pos2(400.0, 400.0);
+            harness.input_mut().events.push(Event::PointerMoved(middle));
+            harness.input_mut().events.push(Event::Zoom(0.5));
+            harness.run_steps(2);
+        }
+    }
+
+    #[test]
+    fn following_changes_shows_only_the_changed_nodes_and_zooms_onto_them() {
+        let (harness, _world) = following_changes();
+
+        assert!(harness.query_by_label("billing").is_none());
+        assert!(harness.query_by_label("Cart.cs").is_some());
+    }
+
+    #[test]
+    fn following_changes_zooms_again_only_when_the_changes_change() {
+        let (mut harness, world) = following_changes();
+        zoom_far_out(&mut harness);
+        harness.run_steps(60);
+        assert!(
+            harness.query_by_label("Cart.cs").is_none(),
+            "the developer's zoom stays"
+        );
+
+        let another_change = CHANGE.replace("+new", "+newer");
+        world
+            .diffs
+            .send(diff_result(
+                ReferenceCommit::LastCommit,
+                Diff::parse(&another_change),
+            ))
+            .unwrap();
+        harness.run_steps(60);
+
+        assert!(harness.query_by_label("Cart.cs").is_some());
+    }
+
+    #[test]
+    fn stopping_to_follow_changes_shows_all_nodes() {
+        let (mut harness, _world) = following_changes();
+
+        harness.get_by_label("Follow changes").click();
+        harness.run_steps(2);
+
+        assert!(harness.query_by_label("billing").is_some());
     }
 
     #[test]
