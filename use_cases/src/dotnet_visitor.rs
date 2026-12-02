@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
-use crate::source_tree::{MANIFEST, Owner, SourceFiles, references_by_key, relative};
-use crate::visitor::Visitor;
-use crate::visitor::{follow, split_extension};
+use crate::source_tree::{
+    MANIFEST, Owner, SourceFiles, references_by_key, relative, relative_file,
+};
+use crate::visitor::{Visitor, follow, split_extension};
 use crate::{File, Graph, NodeId};
 
 /// MSBuild projects: C#, F#, Visual Basic, and C++, managed or native.
@@ -50,11 +51,11 @@ struct Solution {
 impl Visitor for DotNetVisitor {
     fn visit_file(&mut self, folder_path: &[String], file: Arc<dyn File>) {
         let file_name = file.name();
-        let (name, extension) = split_extension(&file_name);
-        let is_project = PROJECT_EXTENSIONS.contains(&extension.as_str());
         if let Some(language) = source_language(&file_name) {
             return self.source_files.add(folder_path, file, language);
         }
+        let (name, extension) = split_extension(&file_name);
+        let is_project = PROJECT_EXTENSIONS.contains(&extension.as_str());
         if !is_project && extension != "sln" && extension != "slnx" {
             return;
         }
@@ -64,7 +65,9 @@ impl Visitor for DotNetVisitor {
         {
             Ok(paths) if is_project => self.add_project(folder_path, &file_name, name, paths),
             Ok(paths) => self.add_solution(folder_path, name, paths),
-            Err(error) => self.builder.add_error_node(file_name, &error),
+            Err(error) => self
+                .builder
+                .add_error_node(relative_file(folder_path, &file_name), &error),
         }
     }
 
@@ -138,8 +141,8 @@ impl DotNetVisitor {
 fn referenced_projects(projects: &[Project]) -> Vec<Vec<usize>> {
     references_by_key(
         projects,
-        |project| project.path.as_str(),
-        |project| project.references.iter().map(String::as_str),
+        |project| project.path.clone(),
+        |project| project.references.clone(),
     )
 }
 
@@ -287,12 +290,13 @@ EndProject
     }
 
     #[test]
-    fn a_broken_project_is_an_error_node_named_after_its_file() {
-        let root = StubDirectory::new("repo").with_file("Shop.csproj", "<Project>");
+    fn a_broken_project_is_an_error_node_named_after_its_path() {
+        let root = StubDirectory::new("repo")
+            .with_directory(StubDirectory::new("Shop").with_file("Shop.csproj", "<Project>"));
 
         let graph = graph_of(&root);
 
-        assert_eq!(names_of(&graph), vec!["Shop.csproj"]);
+        assert_eq!(names_of(&graph), vec!["Shop/Shop.csproj"]);
         assert!(graph.nodes[NodeId(0)].error.is_some());
     }
 

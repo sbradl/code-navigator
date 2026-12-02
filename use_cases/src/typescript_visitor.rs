@@ -5,9 +5,10 @@ use serde_json::Value;
 
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
-use crate::source_tree::{MANIFEST, Owner, SourceFiles, references_by_key, relative};
-use crate::visitor::Visitor;
-use crate::visitor::{folder_name, split_extension};
+use crate::source_tree::{
+    MANIFEST, Owner, SourceFiles, references_by_key, relative, relative_file,
+};
+use crate::visitor::{Visitor, folder_name, split_extension};
 use crate::{File, Graph, NodeId};
 
 const DEPENDENCY_SECTIONS: [&str; 4] = [
@@ -57,7 +58,7 @@ impl Visitor for TypeScriptVisitor {
             Ok(manifest) => self.add_package(folder_path, &manifest),
             Err(error) => self
                 .builder
-                .add_error_node(folder_name(folder_path), &error),
+                .add_error_node(relative_file(folder_path, &file.name()), &error),
         }
     }
 
@@ -120,8 +121,8 @@ impl TypeScriptVisitor {
 fn referenced_packages(packages: &[Package]) -> Vec<Vec<usize>> {
     references_by_key(
         packages,
-        |package| package.name.as_str(),
-        |package| package.dependencies.iter().map(String::as_str),
+        |package| package.name.clone(),
+        |package| package.dependencies.clone(),
     )
 }
 
@@ -266,12 +267,13 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_package_json_is_an_error_node_named_after_its_folder() {
-        let root = StubDirectory::new("web").with_file("package.json", "{");
+    fn a_broken_package_json_is_an_error_node_named_after_its_path() {
+        let root = StubDirectory::new("repo")
+            .with_directory(StubDirectory::new("web").with_file("package.json", "{"));
 
         let graph = graph_of(&root);
 
-        assert_eq!(names_of(&graph), vec!["web"]);
+        assert_eq!(names_of(&graph), vec!["web/package.json"]);
         assert!(graph.nodes[NodeId(0)].error.is_some());
     }
 

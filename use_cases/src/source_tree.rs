@@ -69,15 +69,11 @@ pub(crate) struct Owner {
 }
 
 /// Per item, the positions of the items it lists, matched by key; the first item with a key wins.
-pub(crate) fn references_by_key<'a, T, K, Listed>(
-    items: &'a [T],
-    key: impl Fn(&'a T) -> &'a K,
-    listed: impl Fn(&'a T) -> Listed,
-) -> Vec<Vec<usize>>
-where
-    K: Hash + Eq + ?Sized + 'a,
-    Listed: IntoIterator<Item = &'a K>,
-{
+pub(crate) fn references_by_key<T, Key: Hash + Eq>(
+    items: &[T],
+    key: impl Fn(&T) -> Key,
+    listed: impl Fn(&T) -> Vec<Key>,
+) -> Vec<Vec<usize>> {
     let mut position_of = HashMap::new();
     for (position, item) in items.iter().enumerate() {
         position_of.entry(key(item)).or_insert(position);
@@ -86,7 +82,7 @@ where
         .iter()
         .map(|item| {
             let keys = listed(item).into_iter();
-            keys.filter_map(|key| position_of.get(key).copied())
+            keys.filter_map(|key| position_of.get(&key).copied())
                 .collect()
         })
         .collect()
@@ -172,6 +168,14 @@ pub(crate) fn relative(folder: &[String]) -> String {
     folder.get(1..).unwrap_or_default().join("/")
 }
 
+/// The path of a file relative to the repository, like `shop/Cargo.toml`.
+pub(crate) fn relative_file(folder: &[String], file_name: &str) -> String {
+    match relative(folder) {
+        folder if folder.is_empty() => file_name.to_string(),
+        folder => format!("{folder}/{file_name}"),
+    }
+}
+
 /// The types and callables an owner declares; a callable name declared twice leads nowhere.
 #[derive(Clone, Default)]
 struct Names {
@@ -204,10 +208,7 @@ impl SourceTree<'_> {
     ) {
         let parent = self.folder_node(&owners[owner], &file.folder);
         let node = self.builder.add_child(parent, file.name.clone());
-        let path = match relative(&file.folder) {
-            folder if folder.is_empty() => file.name.clone(),
-            folder => format!("{folder}/{}", file.name),
-        };
+        let path = relative_file(&file.folder, &file.name);
         let last_line = file.content.lines().count().max(1);
         self.builder
             .set_location(node, location(&path, 1, last_line));

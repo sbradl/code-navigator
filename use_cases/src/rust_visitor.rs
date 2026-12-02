@@ -4,9 +4,8 @@ use std::sync::Arc;
 
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
-use crate::source_tree::{Owner, SourceFiles, references_by_key, relative};
-use crate::visitor::Visitor;
-use crate::visitor::{folder_name, follow, split_extension};
+use crate::source_tree::{Owner, SourceFiles, references_by_key, relative, relative_file};
+use crate::visitor::{Visitor, folder_name, follow, split_extension};
 use crate::{File, Graph, NodeId};
 
 /// Dependencies a Cargo.toml lists with a `path`.
@@ -59,7 +58,7 @@ impl Visitor for RustVisitor {
         }
         match file.content().and_then(|content| parse_manifest(&content)) {
             Ok(manifest) => self.visit_manifest(folder_path, &manifest),
-            Err(error) => self.add_error_node(folder_path, &error),
+            Err(error) => self.add_error_node(relative_file(folder_path, &file.name()), &error),
         }
     }
 
@@ -149,8 +148,7 @@ impl RustVisitor {
     }
 
     /// Inside a workspace, an error is one of its children.
-    fn add_error_node(&mut self, folder_path: &[String], error: &io::Error) {
-        let name = folder_name(folder_path);
+    fn add_error_node(&mut self, name: String, error: &io::Error) {
         match &self.workspace {
             Some(workspace) => self.builder.add_error_child(workspace.node, name, error),
             None => self.builder.add_error_node(name, error),
@@ -173,8 +171,8 @@ impl RustVisitor {
 fn referenced_crates(crates: &[Crate]) -> Vec<Vec<usize>> {
     references_by_key(
         crates,
-        |each| each.folder.as_slice(),
-        |each| each.dependencies.iter().map(Vec::as_slice),
+        |each| each.folder.clone(),
+        |each| each.dependencies.clone(),
     )
 }
 
@@ -434,7 +432,10 @@ mod tests {
     }
 
     fn assert_error_node_then_shop(graph: &Graph, parent: Option<NodeId>) {
-        assert_eq!(names_beneath(graph, parent), vec!["billing", "shop"]);
+        assert_eq!(
+            names_beneath(graph, parent),
+            vec!["billing/Cargo.toml", "shop"]
+        );
         let nodes: Vec<&crate::Node> = graph
             .children_of(parent)
             .into_iter()
