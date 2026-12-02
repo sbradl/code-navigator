@@ -139,13 +139,48 @@ mod tests {
         );
     }
 
+    /// A repository whose `count` commits are all years old.
+    fn quiet_repository(count: usize) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join("code-navigator-quiet-repository");
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let git = |arguments: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(&folder)
+                .args([
+                    "-c",
+                    "user.name=Ada",
+                    "-c",
+                    "user.email=ada@example.invalid",
+                ])
+                .args(arguments)
+                .env("GIT_AUTHOR_DATE", "2020-01-01T12:00:00")
+                .env("GIT_COMMITTER_DATE", "2020-01-01T12:00:00")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        git(&["init", "-q"]);
+        for commit in 0..count {
+            git(&[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                &format!("Commit {commit}"),
+            ]);
+        }
+        folder
+    }
+
     #[test]
-    fn this_repository_lists_at_least_ten_recent_commits_even_after_a_quiet_week() {
-        let commits = GitDiffSource::new(env!("CARGO_MANIFEST_DIR"))
+    fn after_a_quiet_week_the_last_ten_commits_are_listed() {
+        let commits = GitDiffSource::new(quiet_repository(12))
             .recent_commits()
             .unwrap();
 
-        assert!(commits.len() >= 10);
+        assert_eq!(commits.len(), 10);
+        assert_eq!(commits[0].message, "Commit 11");
         assert!(commits.iter().all(|commit| commit.hash.len() == 40));
     }
 

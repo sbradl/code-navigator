@@ -17,8 +17,8 @@
     },
     {
       "id": "dependency-lines",
-      "en": "Dependencies show as arrows between nodes; many dependencies make a thicker line with their count. A node many others depend on is drawn larger. Hover over a node to see how many dependencies point to it.",
-      "de": "Abhängigkeiten erscheinen als Pfeile zwischen Knoten; viele Abhängigkeiten ergeben eine dickere Linie mit ihrer Anzahl. Ein Knoten, von dem viele andere abhängen, wird größer gezeichnet. Der Tooltip zeigt, wie viele Abhängigkeiten auf ihn zeigen."
+      "en": "Dependencies show as curved arrows between nodes; many dependencies make a thicker line. A node many others depend on is drawn larger. Hover over a node or select it to light up its lines with their counts; the tooltip lists its incoming and outgoing dependencies.",
+      "de": "Abhängigkeiten erscheinen als gebogene Pfeile zwischen Knoten; viele Abhängigkeiten ergeben eine dickere Linie. Ein Knoten, von dem viele andere abhängen, wird größer gezeichnet. Wer über einen Knoten fährt oder ihn auswählt, lässt seine Linien mit ihrer Anzahl aufleuchten; der Tooltip nennt seine eingehenden und ausgehenden Abhängigkeiten."
     },
     {
       "id": "zoom",
@@ -27,18 +27,18 @@
     },
     {
       "id": "open-editor",
-      "en": "Right-click a file, class or method and choose \"Open in editor\" to open it at its line. \"Editor...\" picks Visual Studio Code, JetBrains Rider, Zed, Sublime Text, Visual Studio or a custom command; the choice is remembered.",
-      "de": "Rechtsklick auf eine Datei, Klasse oder Methode und \"Open in editor\" öffnet sie an ihrer Zeile. Unter \"Editor...\" stehen Visual Studio Code, JetBrains Rider, Zed, Sublime Text, Visual Studio oder ein eigener Befehl zur Wahl; die Wahl bleibt gespeichert."
+      "en": "Right-click a file, class or method and choose \"Open in editor\" to open it at its line. The cog at the top right picks Visual Studio Code, JetBrains Rider, Zed, Sublime Text, Visual Studio or a custom command; the choice is remembered.",
+      "de": "Rechtsklick auf eine Datei, Klasse oder Methode und \"Open in editor\" öffnet sie an ihrer Zeile. Das Zahnrad oben rechts wählt Visual Studio Code, JetBrains Rider, Zed, Sublime Text, Visual Studio oder einen eigenen Befehl; die Wahl bleibt gespeichert."
     },
     {
       "id": "live-changes",
-      "en": "Nodes whose code changed against the reference commit turn orange, live, whoever made the change. Choose the last commit, the last push or a specific commit to compare with. \"Show diff\" shows the changes, of the selected nodes only when you selected some (Ctrl+click selects several).",
-      "de": "Knoten, deren Code sich gegenüber dem Referenz-Commit geändert hat, werden live orange, egal wer die Änderung gemacht hat. Verglichen wird mit dem letzten Commit, dem letzten Push oder einem bestimmten Commit. \"Show diff\" zeigt die Änderungen, nur die der ausgewählten Knoten, wenn welche ausgewählt sind (Strg+Klick wählt mehrere)."
+      "en": "Nodes whose code changed against the reference commit get an orange ring, live, whoever made the change. \"Show diff of N selected\" shows the changes of the selected nodes (Ctrl+click selects several).",
+      "de": "Knoten, deren Code sich gegenüber dem Referenz-Commit geändert hat, bekommen live einen orangen Ring, egal wer die Änderung gemacht hat. \"Show diff of N selected\" zeigt die Änderungen der ausgewählten Knoten (Strg+Klick wählt mehrere)."
     },
     {
       "id": "export-graph",
-      "en": "\"Export graph...\" saves the graph as JSON: every node with its path and source location, and every dependency with the names in the code or manifest that cause it.",
-      "de": "\"Export graph...\" speichert den Graphen als JSON: jeden Knoten mit Pfad und Quellort und jede Abhängigkeit mit den Namen in Code oder Manifest, die sie verursachen."
+      "en": "Right-click the graph's background and choose \"Export graph...\" to save the graph as JSON: every node with its path and source location, and every dependency with the names in the code or manifest that cause it.",
+      "de": "Rechtsklick auf den Hintergrund des Graphen und \"Export graph...\" speichert den Graphen als JSON: jeden Knoten mit Pfad und Quellort und jede Abhängigkeit mit den Namen in Code oder Manifest, die sie verursachen."
     },
     {
       "id": "show-only-this-and-changes",
@@ -52,8 +52,23 @@
     },
     {
       "id": "pick-reference-commit",
-      "en": "With \"Specific commit\", a dropdown lists the commits of the last week with hash, date, author and message; the field beside it filters them by message, author or hash, or takes any commit hash with \"Apply\".",
-      "de": "Bei \"Specific commit\" listet eine Auswahlliste die Commits der letzten Woche mit Hash, Datum, Autor und Nachricht; das Feld daneben filtert sie nach Nachricht, Autor oder Hash oder nimmt mit \"Apply\" einen beliebigen Commit-Hash."
+      "en": "One dropdown picks the reference commit: the last commit, the last push, or one of the recent commits (those of the last week, or the last 10 if those are more). A field in it filters the commits by message, author or hash, or takes any commit hash with Enter or \"Apply\".",
+      "de": "Eine Auswahlliste wählt den Referenz-Commit: den letzten Commit, den letzten Push oder einen der jüngsten Commits (die der letzten Woche oder die letzten 10, wenn das mehr sind). Ein Feld darin filtert die Commits nach Nachricht, Autor oder Hash oder nimmt mit Enter oder \"Apply\" einen beliebigen Commit-Hash."
+    },
+    {
+      "id": "follow-changes",
+      "en": "\"Follow changes\", on from the start, shows only the changed nodes and glides so that all of them fit whenever the changes change; in between you zoom freely. With nothing changed, the whole graph shows. \"Zoom to fit\" glides until the graph shown fits the window.",
+      "de": "\"Follow changes\", von Anfang an eingeschaltet, zeigt nur die geänderten Knoten und gleitet so, dass alle hineinpassen, sobald sich die Änderungen ändern; dazwischen zoomt man frei. Ist nichts geändert, zeigt sich der ganze Graph. \"Zoom to fit\" gleitet, bis der gezeigte Graph ins Fenster passt."
+    },
+    {
+      "id": "rust-code",
+      "en": "Rust crates show their folders, files, types and functions; methods sit inside their type rather than in a separate impl node.",
+      "de": "Rust-Crates zeigen ihre Ordner, Dateien, Typen und Funktionen; Methoden sitzen in ihrem Typ statt in einem eigenen impl-Knoten."
+    },
+    {
+      "id": "repository-on-command-line",
+      "en": "A folder given on the command line, like `code-navigator ~/shop`, opens right away without asking.",
+      "de": "Ein Ordner auf der Kommandozeile, etwa `code-navigator ~/shop`, öffnet sich sofort, ohne nachzufragen."
     }
   ],
   "changed": [
@@ -69,8 +84,18 @@
     },
     {
       "id": "diff-panel",
-      "en": "The diff panel is open from the start, wider, follows changes live, and narrows to a file or folder chosen from a dropdown.",
-      "de": "Das Diff-Panel ist von Anfang an offen, breiter, folgt Änderungen live und lässt sich per Auswahlliste auf eine Datei oder einen Ordner eingrenzen."
+      "en": "The diff panel is open from the start and follows changes live. Each file gets a heading with how many lines were added and removed, code lines carry their line numbers and a green or red tint, and git's metadata is left out. A dropdown narrows it to a file or folder; the button in the bottom right corner hides and shows it.",
+      "de": "Das Diff-Panel ist von Anfang an offen und folgt Änderungen live. Jede Datei bekommt eine Überschrift mit der Zahl hinzugefügter und entfernter Zeilen, Codezeilen tragen ihre Zeilennummern und eine grüne oder rote Tönung, und die Metadaten von git bleiben weg. Eine Auswahlliste beschränkt es auf eine Datei oder einen Ordner; der Knopf unten rechts blendet es aus und ein."
+    },
+    {
+      "id": "blueprint-look",
+      "en": "The graph has a new look: a dark blue background with a dot grid, outlined nodes, and lines that stay faint until they touch the selected or hovered node.",
+      "de": "Der Graph hat ein neues Aussehen: dunkelblauer Hintergrund mit Punktraster, umrandete Knoten und Linien, die blass bleiben, bis sie den ausgewählten oder überfahrenen Knoten berühren."
+    },
+    {
+      "id": "smooth-zoom",
+      "en": "Zooming through large repositories stays smooth: frames take a few milliseconds even with tens of thousands of dependencies.",
+      "de": "Zoomen durch große Repositorys bleibt flüssig: Ein Bild dauert selbst bei zehntausenden Abhängigkeiten nur wenige Millisekunden."
     }
   ]
 }
