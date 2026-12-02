@@ -570,6 +570,22 @@ mod tests {
     }
 
     #[test]
+    fn a_new_commit_with_the_same_diff_shows_in_the_commits_without_scanning_again() {
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
+        let older = diff_result(ReferenceCommit::LastPush, Diff::parse(CHANGE));
+        world.diffs.send(older).unwrap();
+        let mut harness = harness(window);
+
+        let mut newer = diff_result(ReferenceCommit::LastPush, Diff::parse(CHANGE));
+        newer.commits.insert(0, Commit::default());
+        world.diffs.send(newer).unwrap();
+        harness.run_steps(2);
+
+        assert_eq!(harness.state().comparison.commits().len(), 3);
+        assert_eq!(world.scans.get(), 1);
+    }
+
+    #[test]
     fn choosing_last_push_compares_with_it() {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         let mut harness = harness(window);

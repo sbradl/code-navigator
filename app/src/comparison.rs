@@ -43,7 +43,7 @@ impl Comparison {
         arrived.then_some(Arrived { code_changed })
     }
 
-    /// Whether code changed: a new diff against the same reference commit replaced an earlier one.
+    /// Whether code changed: a different diff against the same reference commit replaced an earlier one.
     fn take(&mut self, result: DiffResult) -> bool {
         let same_reference = self.switch_reference(result.reference);
         self.commits = result.commits;
@@ -61,12 +61,13 @@ impl Comparison {
         same_reference
     }
 
-    /// Whether the diff replaced an earlier one; an error keeps the earlier diff.
+    /// Whether the diff replaced a different earlier one; an error keeps the earlier diff.
     fn keep_diff(&mut self, diff: Result<Diff, String>) -> bool {
         match diff {
             Ok(diff) => {
                 self.error = None;
-                self.diff.replace(diff).is_some()
+                let earlier = self.diff.replace(diff);
+                earlier.is_some() && earlier != self.diff
             }
             Err(error) => {
                 self.error = Some(error);

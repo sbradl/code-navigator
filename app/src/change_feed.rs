@@ -11,14 +11,14 @@ use use_cases::{
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The diff against a reference commit, or why git could not compare,
-/// and the commits to choose from; a commit changes the diff too, so the list stays current.
+/// and the commits to choose from.
 pub struct DiffResult {
     pub reference: ReferenceCommit,
     pub diff: Result<Diff, String>,
     pub commits: Vec<Commit>,
 }
 
-/// The diff against the reference commit, delivered whenever it changes and
+/// The diff against the reference commit, delivered whenever it or the commits change and
 /// right after the reference commit changed.
 pub struct ChangeFeed {
     pub diffs: Receiver<DiffResult>,
@@ -51,17 +51,18 @@ fn poll(
     let mut reference = ReferenceCommit::default();
     let mut last = None;
     loop {
-        let diff = find_changes.handle(&reference);
-        if last.as_ref() != Some(&diff) {
+        let current = (find_changes.handle(&reference), list_commits.handle());
+        if last.as_ref() != Some(&current) {
+            let (diff, commits) = current.clone();
             let result = DiffResult {
                 reference: reference.clone(),
-                diff: diff.clone(),
-                commits: list_commits.handle(),
+                diff,
+                commits,
             };
             if diffs.send(result).is_err() {
                 return;
             }
-            last = Some(diff);
+            last = Some(current);
         }
         match references.recv_timeout(POLL_INTERVAL) {
             Ok(new_reference) => {
