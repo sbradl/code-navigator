@@ -697,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn a_commit_of_the_last_week_picked_by_filter_becomes_the_reference_commit() {
+    fn a_commit_of_the_last_week_picked_below_last_push_becomes_the_reference_commit() {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world
             .diffs
@@ -708,22 +708,7 @@ mod tests {
             .get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Compare with")
             .click();
         harness.run_steps(2);
-        harness.get_by_label("Specific commit").click();
-        harness.run_steps(2);
-
-        harness
-            .get_by_role(eframe::egui::accesskit::Role::TextInput)
-            .focus();
-        harness.run_steps(2);
-        harness
-            .get_by_role(eframe::egui::accesskit::Role::TextInput)
-            .type_text("billing");
-        harness.run_steps(2);
-        harness
-            .get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Commit")
-            .click();
-        harness.run_steps(2);
-        assert!(harness.query_by_label_contains("Add the cart").is_none());
+        assert!(harness.query_by_label_contains("Add the cart").is_some());
         harness.get_by_label_contains("Fix billing").click();
         harness.run_steps(2);
 
@@ -731,6 +716,52 @@ mod tests {
             world.references.try_recv(),
             Ok(ReferenceCommit::Specific("bbbb222".to_string()))
         );
+        assert!(
+            harness.query_by_value("bbbb222  Fix billing").is_some(),
+            "the dropdown names the chosen commit"
+        );
+    }
+
+    /// The dropdown open, `text` typed into its field.
+    fn typed_in_the_commit_field(text: &str) -> (Harness<'static, MainWindow>, World) {
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
+        world
+            .diffs
+            .send(diff_result(ReferenceCommit::LastCommit, Diff::default()))
+            .unwrap();
+        let mut harness = harness(window);
+        harness
+            .get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Compare with")
+            .click();
+        harness.run_steps(2);
+        let field = eframe::egui::accesskit::Role::TextInput;
+        harness.get_by_role(field).focus();
+        harness.run_steps(2);
+        harness.get_by_role(field).type_text(text);
+        harness.run_steps(2);
+        (harness, world)
+    }
+
+    #[test]
+    fn the_field_in_the_dropdown_filters_the_commits() {
+        let (harness, _world) = typed_in_the_commit_field("billing");
+
+        assert!(harness.query_by_label_contains("Add the cart").is_none());
+        assert!(harness.query_by_label_contains("Fix billing").is_some());
+    }
+
+    #[test]
+    fn a_commit_hash_typed_in_the_dropdown_becomes_the_reference_commit() {
+        let (mut harness, world) = typed_in_the_commit_field("abc1234");
+
+        harness.get_by_label("Apply").click();
+        harness.run_steps(2);
+
+        assert_eq!(
+            world.references.try_recv(),
+            Ok(ReferenceCommit::Specific("abc1234".to_string()))
+        );
+        assert!(harness.query_by_value("abc1234").is_some());
     }
 
     #[test]

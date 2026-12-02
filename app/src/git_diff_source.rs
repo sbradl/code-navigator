@@ -67,13 +67,23 @@ impl DiffSource for GitDiffSource {
 const LOG_FORMAT: &str = "--format=%H%x1f%ad%x1f%an%x1f%s";
 
 impl CommitHistory for GitDiffSource {
+    /// Both lists start at the newest commit, so the longer one holds the other.
     fn recent_commits(&self) -> Result<Vec<Commit>, String> {
-        let log = self.git(&[
-            "log",
-            "--since=1.week",
-            "--date=format:%Y-%m-%d %H:%M",
-            LOG_FORMAT,
-        ])?;
+        let last_week = self.log("--since=1.week")?;
+        let last_ten = self.log(&format!("--max-count={AT_LEAST}"))?;
+        Ok(match last_week.len() >= last_ten.len() {
+            true => last_week,
+            false => last_ten,
+        })
+    }
+}
+
+/// Commits listed even when the last week has fewer.
+const AT_LEAST: usize = 10;
+
+impl GitDiffSource {
+    fn log(&self, limit: &str) -> Result<Vec<Commit>, String> {
+        let log = self.git(&["log", limit, "--date=format:%Y-%m-%d %H:%M", LOG_FORMAT])?;
         Ok(log.lines().filter_map(commit_of).collect())
     }
 }
@@ -130,10 +140,13 @@ mod tests {
     }
 
     #[test]
-    fn this_repository_lists_its_recent_commits_or_none() {
-        let commits = GitDiffSource::new(env!("CARGO_MANIFEST_DIR")).recent_commits();
+    fn this_repository_lists_at_least_ten_recent_commits_even_after_a_quiet_week() {
+        let commits = GitDiffSource::new(env!("CARGO_MANIFEST_DIR"))
+            .recent_commits()
+            .unwrap();
 
-        assert!(commits.is_ok_and(|commits| commits.iter().all(|commit| commit.hash.len() == 40)));
+        assert!(commits.len() >= 10);
+        assert!(commits.iter().all(|commit| commit.hash.len() == 40));
     }
 
     #[test]

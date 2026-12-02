@@ -1,4 +1,7 @@
-use eframe::egui::{Button, ComboBox, TextEdit, Ui, Vec2};
+use eframe::egui::{
+    Button, ComboBox, Key, PopupCloseBehavior, ScrollArea, TextEdit, Ui, Vec2, WidgetInfo,
+    accesskit::Role,
+};
 use use_cases::{Commit, NodeId, ReferenceCommit};
 
 #[derive(Debug, PartialEq)]
@@ -20,7 +23,7 @@ pub enum TopBarAction {
 #[derive(Clone, Copy)]
 pub struct State<'a> {
     pub selected: usize,
-    /// The commits of the last week, to pick a specific reference commit from.
+    /// The recent commits, to pick a specific reference commit from.
     pub commits: &'a [Commit],
     pub restricted: bool,
     pub following_changes: bool,
@@ -31,29 +34,15 @@ pub struct State<'a> {
     pub busy: Option<&'a str>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Choice {
-    LastCommit,
-    LastPush,
-    Specific,
-}
-
 /// The way back up the zoom levels, the reference commit, and buttons for the diff and the editor.
+/// The most the commit list takes before it scrolls.
+const COMMIT_LIST_HEIGHT: f32 = 320.0;
+
+#[derive(Default)]
 pub struct TopBar {
-    choice: Choice,
+    reference: ReferenceCommit,
     /// Filters the commits, or names one by hash.
     commit: String,
-    picked: Option<Commit>,
-}
-
-impl Default for TopBar {
-    fn default() -> Self {
-        Self {
-            choice: Choice::LastCommit,
-            commit: String::new(),
-            picked: None,
-        }
-    }
 }
 
 impl TopBar {
@@ -82,82 +71,93 @@ impl TopBar {
         actions
     }
 
+    /// Last commit and last push, then a field to filter the commits of the
+    /// recent commits or to type a commit hash, then those commits.
     fn show_reference_commit(&mut self, ui: &mut Ui, commits: &[Commit]) -> Option<TopBarAction> {
-        let before = self.choice;
-        ComboBox::from_label("Compare with")
-            .selected_text(choice_name(self.choice))
+        let before = self.reference.clone();
+        let name = reference_name(&self.reference, commits);
+        let dropdown = ComboBox::from_id_salt("reference commit")
+            .selected_text(name.clone())
+            .width(260.0)
+            .height(COMMIT_LIST_HEIGHT + 120.0)
+            .truncate()
+            // typing in the field must not close the list; choosing closes it
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
-                for choice in [Choice::LastCommit, Choice::LastPush, Choice::Specific] {
-                    ui.selectable_value(&mut self.choice, choice, choice_name(choice));
-                }
-            });
-        match self.choice {
-            Choice::Specific => self.show_specific_commit(ui, commits),
-            Choice::LastCommit if before != self.choice => {
-                Some(TopBarAction::Compare(ReferenceCommit::LastCommit))
-            }
-            Choice::LastPush if before != self.choice => {
-                Some(TopBarAction::Compare(ReferenceCommit::LastPush))
-            }
-            _ => None,
+                ui.set_min_width(420.0);
+                self.show_latest(ui);
+                ui.separator();
+                self.show_commit_field(ui);
+                self.show_commits(ui, commits);
+            })
+            .response;
+        // no visible label, but one for screen readers
+        dropdown.widget_info(|| {
+            let mut info = WidgetInfo::labeled(Role::ComboBox, true, "Compare with");
+            info.current_text_value = Some(name.clone());
+            info
+        });
+        dropdown.on_hover_text("The commit the diff compares against");
+        (self.reference != before).then(|| TopBarAction::Compare(self.reference.clone()))
+    }
+
+    fn show_latest(&mut self, ui: &mut Ui) {
+        for (reference, name) in [
+            (ReferenceCommit::LastCommit, "Last commit"),
+            (ReferenceCommit::LastPush, "Last push"),
+        ] {
+            self.choose(ui, reference, name.to_string());
         }
     }
 
-    /// A dropdown of the recent commits that match the text, and the text itself as a commit hash.
-    fn show_specific_commit(&mut self, ui: &mut Ui, commits: &[Commit]) -> Option<TopBarAction> {
-        ui.add(
-            TextEdit::singleline(&mut self.commit)
-                .hint_text("filter or commit hash")
-                .desired_width(140.0),
-        );
-        let picked = self.show_commits(ui, commits);
-        let apply = ui.add_enabled(
-            ReferenceCommit::is_valid(&self.commit),
-            Button::new("Apply"),
-        );
-        let typed = ReferenceCommit::specific(&self.commit)
-            .ok()
-            .filter(|_| apply.clicked());
-        picked.or(typed).map(TopBarAction::Compare)
+    /// Enter or Apply takes the text as a commit hash.
+    fn show_commit_field(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let field = ui.add(
+                TextEdit::singleline(&mut self.commit)
+                    .hint_text("filter or commit hash")
+                    .desired_width(320.0),
+            );
+            let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            let valid = ReferenceCommit::is_valid(&self.commit);
+            let applied = ui.add_enabled(valid, Button::new("Apply")).clicked();
+            if let Ok(typed) = ReferenceCommit::specific(&self.commit) {
+                if entered || applied {
+                    self.reference = typed;
+                    ui.close();
+                }
+            }
+        });
     }
 
-    fn show_commits(&mut self, ui: &mut Ui, commits: &[Commit]) -> Option<ReferenceCommit> {
+    /// In a list as tall as all commits need, up to a limit, so filtering
+    /// does not shrink the dropdown, which would then not grow back.
+    fn show_commits(&mut self, ui: &mut Ui, commits: &[Commit]) {
+        let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+        let height = (commits.len() as f32 * row).min(COMMIT_LIST_HEIGHT);
         let matching: Vec<&Commit> = commits
             .iter()
             .filter(|commit| commit.matches(&self.commit))
             .collect();
-        let shown = match &self.picked {
-            Some(commit) => commit.label(),
-            None => format!("{} commits of the last week", matching.len()),
-        };
-        let picked = self.show_commit_list(ui, shown, matching);
-        let commit = picked?;
-        self.picked = Some(commit.clone());
-        ReferenceCommit::specific(&commit.hash).ok()
-    }
-
-    /// The commit clicked in the list, if any.
-    fn show_commit_list(
-        &self,
-        ui: &mut Ui,
-        shown: String,
-        matching: Vec<&Commit>,
-    ) -> Option<Commit> {
-        let mut picked = None;
-        ComboBox::from_label("Commit")
-            .selected_text(shown)
-            .width(380.0)
-            .show_ui(ui, |ui| {
+        ScrollArea::vertical()
+            .min_scrolled_height(height)
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
                 for commit in matching {
-                    if ui
-                        .selectable_label(self.picked.as_ref() == Some(commit), commit.label())
-                        .clicked()
-                    {
-                        picked = Some(commit.clone());
-                    }
+                    let specific = ReferenceCommit::Specific(commit.hash.clone());
+                    self.choose(ui, specific, commit.label());
                 }
             });
-        picked
+    }
+
+    fn choose(&mut self, ui: &mut Ui, reference: ReferenceCommit, name: String) {
+        if ui
+            .selectable_value(&mut self.reference, reference, name)
+            .clicked()
+        {
+            ui.close();
+        }
     }
 }
 
@@ -205,10 +205,17 @@ fn show_path(ui: &mut Ui, path: &[(NodeId, String)], actions: &mut Vec<TopBarAct
     }
 }
 
-fn choice_name(choice: Choice) -> &'static str {
-    match choice {
-        Choice::LastCommit => "Last commit",
-        Choice::LastPush => "Last push",
-        Choice::Specific => "Specific commit",
+/// A commit by short hash and message.
+fn reference_name(reference: &ReferenceCommit, commits: &[Commit]) -> String {
+    match reference {
+        ReferenceCommit::LastCommit => "Last commit".to_string(),
+        ReferenceCommit::LastPush => "Last push".to_string(),
+        ReferenceCommit::Specific(hash) => {
+            let short = hash.get(..7).unwrap_or(hash);
+            match commits.iter().find(|commit| &commit.hash == hash) {
+                Some(commit) => format!("{short}  {}", commit.message),
+                None => short.to_string(),
+            }
+        }
     }
 }

@@ -27,7 +27,7 @@ impl Commit {
 
 /// The commits of the repository.
 pub trait CommitHistory {
-    /// The commits of the last week, newest first.
+    /// The commits of the last week, or the last 10 if those are more; newest first.
     fn recent_commits(&self) -> Result<Vec<Commit>, String>;
 }
 
