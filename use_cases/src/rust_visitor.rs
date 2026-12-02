@@ -73,7 +73,7 @@ impl Visitor for RustVisitor {
         }
     }
 
-    fn graph(mut self) -> Graph {
+    fn graph(mut self: Box<Self>) -> Graph {
         let crates = std::mem::take(&mut self.crates);
         let references = referenced_crates(&crates);
         let owners: Vec<Owner> = crates

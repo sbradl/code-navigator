@@ -11,9 +11,7 @@ pub trait Visitor {
     fn visit_file(&mut self, folder_path: &[String], file: Arc<dyn File>);
     fn leave_directory(&mut self, _folder_path: &[String]) {}
     /// The graph of everything visited.
-    fn graph(self) -> Graph
-    where
-        Self: Sized;
+    fn graph(self: Box<Self>) -> Graph;
 }
 
 /// Folders that hold installed packages or build output, not code of the repository.

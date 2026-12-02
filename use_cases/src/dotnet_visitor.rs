@@ -68,7 +68,7 @@ impl Visitor for DotNetVisitor {
         }
     }
 
-    fn graph(mut self) -> Graph {
+    fn graph(mut self: Box<Self>) -> Graph {
         let solution_of = self.add_solution_nodes();
         let projects = std::mem::take(&mut self.projects);
         let references = referenced_projects(&projects);

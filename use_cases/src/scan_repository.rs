@@ -20,23 +20,38 @@ impl ScanRepositoryUseCase {
     /// the repository; then one error node per folder it could not read.
     pub fn handle(&self, folder: &dyn Directory) -> (Graph, ScanReport) {
         let mut report = ScanReport::default();
-        let mut rust = RustVisitor::default();
-        let mut dotnet = DotNetVisitor::default();
-        let mut typescript = TypeScriptVisitor::default();
+        let mut languages = languages();
         let unreadable = report.time("walking the folders", || {
-            walk(folder, &mut [&mut rust, &mut dotnet, &mut typescript])
+            walk(folder, &mut visitors_of(&mut languages))
         });
-        let graphs = [
-            graph_of(rust, "Rust", &mut report),
-            graph_of(dotnet, ".NET", &mut report),
-            graph_of(typescript, "TypeScript", &mut report),
-        ];
+        let graphs: Vec<Graph> = languages
+            .into_iter()
+            .map(|(name, visitor)| graph_of(visitor, name, &mut report))
+            .collect();
         let mut graph = Graph::merged(graphs);
         for folder in unreadable {
             graph.add_error_node(folder.name, folder.error.to_string());
         }
         (graph, report)
     }
+}
+
+/// Every supported language with its name in the report, in the order its
+/// nodes appear.
+fn languages() -> Vec<(&'static str, Box<dyn Visitor>)> {
+    vec![
+        ("Rust", Box::new(RustVisitor::default())),
+        (".NET", Box::new(DotNetVisitor::default())),
+        ("TypeScript", Box::new(TypeScriptVisitor::default())),
+    ]
+}
+
+fn visitors_of<'a>(languages: &'a mut [(&str, Box<dyn Visitor>)]) -> Vec<&'a mut dyn Visitor> {
+    languages
+        .iter_mut()
+        // the cast shortens each boxed visitor's `'static` bound to `'a`
+        .map(|(_, visitor)| visitor.as_mut() as &mut dyn Visitor)
+        .collect()
 }
 
 impl ScanReport {
@@ -59,7 +74,7 @@ impl ScanReport {
 }
 
 /// Building the graph reads and parses the code.
-fn graph_of(visitor: impl Visitor, language: &str, report: &mut ScanReport) -> Graph {
+fn graph_of(visitor: Box<dyn Visitor>, language: &str, report: &mut ScanReport) -> Graph {
     report.time(&format!("{language}, reading and parsing code"), || {
         visitor.graph()
     })

@@ -61,7 +61,7 @@ impl Visitor for TypeScriptVisitor {
         }
     }
 
-    fn graph(mut self) -> Graph {
+    fn graph(mut self: Box<Self>) -> Graph {
         let packages = std::mem::take(&mut self.packages);
         let workspaces = self.add_workspace_nodes(&packages);
         let owners: Vec<Owner> = packages
