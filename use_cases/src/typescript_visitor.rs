@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
-use crate::source_tree::{Owner, SourceFiles, references_by_key, relative};
+use crate::source_tree::{MANIFEST, Owner, SourceFiles, references_by_key, relative};
 use crate::visitor::Visitor;
 use crate::visitor::{folder_name, split_extension};
 use crate::{File, Graph, NodeId};
@@ -69,7 +69,7 @@ impl Visitor for TypeScriptVisitor {
             .zip(referenced_packages(&packages))
             .map(|(package, references)| self.add_package_node(package, references, &workspaces))
             .collect();
-        self.source_files.graph(self.builder, &owners)
+        self.source_files.graph(self.builder, &owners, MANIFEST)
     }
 }
 
@@ -108,18 +108,10 @@ impl TypeScriptVisitor {
             None => self.builder.add_node(package.name.clone()),
         };
         self.builder.set_folder(node, relative(&package.folder));
-        self.add_references(package, node);
         Owner {
             node,
             folder: package.folder.clone(),
             references,
-        }
-    }
-
-    fn add_references(&mut self, package: &Package, node: NodeId) {
-        self.builder.lead(package.name.clone(), node);
-        for dependency in &package.dependencies {
-            self.builder.refer(node, dependency.clone());
         }
     }
 }

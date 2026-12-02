@@ -85,7 +85,8 @@ impl Visitor for RustVisitor {
                 references,
             })
             .collect();
-        self.source_files.graph(self.builder, &owners)
+        self.source_files
+            .graph(self.builder, &owners, PATH_IN_CARGO_TOML)
     }
 }
 
@@ -119,16 +120,11 @@ impl RustVisitor {
     /// The crate in the folder `folder_path` leads to is the code of `node`.
     fn add_crate(&mut self, folder_path: &[String], manifest: &toml::Table, node: NodeId) {
         self.builder.set_folder(node, relative(folder_path));
-        self.builder.lead(folder_path.join("/"), node);
         let dependencies: Vec<Vec<String>> = dependencies(manifest)
             .filter_map(|(name, specification)| {
                 self.target_folder(folder_path, name, specification)
             })
             .collect();
-        for folder in &dependencies {
-            self.builder
-                .refer_because(node, folder.join("/"), PATH_IN_CARGO_TOML);
-        }
         let folder = folder_path.to_vec();
         self.crates.push(Crate {
             node,

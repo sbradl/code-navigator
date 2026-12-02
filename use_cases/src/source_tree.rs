@@ -22,10 +22,24 @@ impl SourceFiles {
         });
     }
 
-    /// The graph, with every file beneath its owner; see `add_source_trees`.
-    pub fn graph(self, mut builder: GraphBuilder, owners: &[Owner]) -> Graph {
+    /// The graph, with every file beneath its owner, see `add_source_trees`,
+    /// and every owner depending on the owners it references because of `reason`.
+    pub fn graph(self, mut builder: GraphBuilder, owners: &[Owner], reason: &str) -> Graph {
         add_source_trees(&mut builder, owners, self.0);
+        add_references(&mut builder, owners, reason);
         builder.graph()
+    }
+}
+
+/// References between owners come from manifests like a .csproj or a package.json.
+pub(crate) const MANIFEST: &str = "listed in the manifest";
+
+/// A reference listed twice counts twice; one to the owner's own node counts for none.
+fn add_references(builder: &mut GraphBuilder, owners: &[Owner], reason: &str) {
+    for owner in owners {
+        for reference in &owner.references {
+            builder.depend(owner.node, owners[*reference].node, reason);
+        }
     }
 }
 
@@ -319,5 +333,35 @@ fn location(file: &str, line: usize, last_line: usize) -> SourceLocation {
         file: file.to_string(),
         line,
         last_line,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Dependency;
+
+    #[test]
+    fn references_listed_twice_count_twice_and_one_to_the_own_node_counts_for_none() {
+        let mut builder = GraphBuilder::default();
+        let shop = builder.add_node("shop".to_string());
+        let billing = builder.add_node("billing".to_string());
+        let owner = |node, references| Owner {
+            node,
+            folder: Vec::new(),
+            references,
+        };
+        let owners = [owner(shop, vec![1, 1, 0]), owner(billing, vec![])];
+
+        let graph = SourceFiles::default().graph(builder, &owners, MANIFEST);
+
+        assert_eq!(
+            graph.nodes[shop].dependencies,
+            vec![Dependency {
+                target: billing,
+                count: 2,
+                reasons: vec![MANIFEST.to_string()],
+            }]
+        );
     }
 }

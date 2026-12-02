@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
-use crate::source_tree::{Owner, SourceFiles, references_by_key, relative};
+use crate::source_tree::{MANIFEST, Owner, SourceFiles, references_by_key, relative};
 use crate::visitor::Visitor;
 use crate::visitor::{follow, split_extension};
 use crate::{File, Graph, NodeId};
@@ -77,7 +77,7 @@ impl Visitor for DotNetVisitor {
             .zip(references)
             .map(|(project, references)| self.add_project_node(project, references, &solution_of))
             .collect();
-        self.source_files.graph(self.builder, &owners)
+        self.source_files.graph(self.builder, &owners, MANIFEST)
     }
 }
 
@@ -126,10 +126,6 @@ impl DotNetVisitor {
             None => self.builder.add_node(project.name),
         };
         self.builder.set_folder(node, relative(&project.folder));
-        self.builder.lead(project.path, node);
-        for reference in project.references {
-            self.builder.refer(node, reference);
-        }
         Owner {
             node,
             folder: project.folder,
