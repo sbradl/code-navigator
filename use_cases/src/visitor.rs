@@ -10,8 +10,6 @@ use crate::{Directory, File, Graph};
 pub trait Visitor {
     fn visit_file(&mut self, folder_path: &[String], file: Arc<dyn File>);
     fn leave_directory(&mut self, _folder_path: &[String]) {}
-    /// The folder, or part of it, could not be listed.
-    fn visit_unreadable_directory(&mut self, folder_path: &[String], error: &io::Error);
     /// The graph of everything visited.
     fn graph(self) -> Graph
     where
@@ -22,27 +20,39 @@ pub trait Visitor {
 // shortcut: a fixed list, plus hidden folders like .git and .angular; honor .gitignore when other output folders show up as nodes
 const LEFT_OUT: [&str; 5] = ["node_modules", "bin", "obj", "artifacts", "dist"];
 
-/// Walks the repository once, handing every directory and file to all `visitors`.
-pub(crate) fn walk(repository: &dyn Directory, visitors: &mut [&mut dyn Visitor]) {
+/// A folder, or part of it, that could not be listed: it belongs to no language.
+pub(crate) struct UnreadableFolder {
+    pub name: String,
+    pub error: io::Error,
+}
+
+/// Walks the repository once, handing every directory and file to all `visitors`;
+/// returns the folders it could not read.
+pub(crate) fn walk(
+    repository: &dyn Directory,
+    visitors: &mut [&mut dyn Visitor],
+) -> Vec<UnreadableFolder> {
     let mut walk = Walk {
         visitors,
         folder_path: Vec::new(),
+        unreadable: Vec::new(),
     };
     walk.visit_directory(repository);
+    walk.unreadable
 }
 
 struct Walk<'a, 'b> {
     visitors: &'a mut [&'b mut dyn Visitor],
     folder_path: Vec<String>,
+    unreadable: Vec<UnreadableFolder>,
 }
 
 impl Walk<'_, '_> {
     fn visit_directory(&mut self, directory: &dyn Directory) {
         self.folder_path.push(directory.name());
         if let Err(error) = self.visit_contents(directory) {
-            self.tell_visitors(|visitor, folder_path| {
-                visitor.visit_unreadable_directory(folder_path, &error)
-            });
+            let name = directory.name();
+            self.unreadable.push(UnreadableFolder { name, error });
         }
         self.tell_visitors(|visitor, folder_path| visitor.leave_directory(folder_path));
         self.folder_path.pop();

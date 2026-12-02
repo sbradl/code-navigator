@@ -60,10 +60,6 @@ impl Visitor for TypeScriptVisitor {
         }
     }
 
-    fn visit_unreadable_directory(&mut self, folder_path: &[String], error: &io::Error) {
-        self.builder.add_error_node(folder_name(folder_path), error);
-    }
-
     fn graph(mut self) -> Graph {
         let packages = std::mem::take(&mut self.packages);
         let workspaces = self.add_workspace_nodes(&packages);

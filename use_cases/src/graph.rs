@@ -8,14 +8,22 @@ pub struct Graph {
 }
 
 impl Graph {
-    /// The nodes of all graphs side by side. An error node that an earlier graph
-    /// already has shows once: every language finds the same unreadable folder.
+    /// The nodes of all graphs side by side.
     pub fn merged(graphs: impl IntoIterator<Item = Graph>) -> Graph {
         let mut merged = Graph::default();
         for graph in graphs {
             merged.add(graph);
         }
         merged
+    }
+
+    /// A top-level node for a folder that could not be read.
+    pub fn add_error_node(&mut self, name: String, error: String) {
+        self.push(Node {
+            name,
+            error: Some(error),
+            ..Node::default()
+        });
     }
 
     /// The children of `zoom`, or the top-level nodes when `zoom` is `None`.
@@ -200,10 +208,7 @@ impl Graph {
         let new_ids: Vec<NodeId> = graph
             .nodes
             .into_iter()
-            .map(|node| {
-                self.same_error_node(&node, earlier)
-                    .unwrap_or_else(|| self.push(node))
-            })
+            .map(|node| self.push(node))
             .collect();
         for node in &mut self.nodes[earlier..] {
             node.parent = node.parent.map(|parent| new_ids[parent]);
@@ -214,16 +219,6 @@ impl Graph {
                 dependency.target = new_ids[dependency.target];
             }
         }
-    }
-
-    fn same_error_node(&self, node: &Node, earlier: usize) -> Option<NodeId> {
-        node.error.as_ref()?;
-        self.nodes[..earlier]
-            .iter()
-            .find(|known| {
-                known.parent.is_none() && known.name == node.name && known.error == node.error
-            })
-            .map(|known| known.id)
     }
 
     fn push(&mut self, mut node: Node) -> NodeId {
@@ -297,15 +292,6 @@ mod tests {
                 node(2, "ui", None, vec![]),
             ]
         );
-    }
-
-    #[test]
-    fn the_same_error_node_from_two_graphs_shows_once() {
-        let unreadable = || Graph {
-            nodes: vec![node(0, "secret", Some("permission denied"), vec![])],
-        };
-
-        assert_eq!(Graph::merged([unreadable(), unreadable()]).nodes.len(), 1);
     }
 
     fn tree() -> Graph {

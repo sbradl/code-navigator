@@ -77,10 +77,6 @@ impl Visitor for RustVisitor {
         }
     }
 
-    fn visit_unreadable_directory(&mut self, folder_path: &[String], error: &io::Error) {
-        self.add_error_node(folder_path, error);
-    }
-
     fn graph(mut self) -> Graph {
         let crates = std::mem::take(&mut self.crates);
         let references = referenced_crates(&crates);
@@ -482,28 +478,6 @@ mod tests {
             .with_directory(package("shop", "shop"));
 
         assert_error_node_then_shop(&graph_of(&root), None);
-    }
-
-    #[test]
-    fn an_unreadable_folder_does_not_hide_the_others() {
-        let root = StubDirectory::new("my-repo")
-            .with_directory(StubDirectory::unreadable("billing"))
-            .with_directory(package("shop", "shop"));
-
-        assert_error_node_then_shop(&graph_of(&root), None);
-    }
-
-    #[test]
-    fn an_unreadable_folder_inside_a_workspace_is_an_error_node_inside_it() {
-        let root = StubDirectory::new("my-repo")
-            .with_file("Cargo.toml", "[workspace]\nmembers = [\"shop\"]\n")
-            .with_directory(StubDirectory::unreadable("billing"))
-            .with_directory(package("shop", "shop"));
-
-        let graph = graph_of(&root);
-
-        assert_eq!(names_of(&graph), vec!["my-repo"]);
-        assert_error_node_then_shop(&graph, Some(NodeId(0)));
     }
 
     #[test]

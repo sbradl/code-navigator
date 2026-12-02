@@ -12,13 +12,14 @@ pub struct ScanReport {
 }
 
 impl ScanRepositoryUseCase {
-    /// The nodes of every supported language, side by side, from one walk over the repository.
+    /// The nodes of every supported language, side by side, from one walk over
+    /// the repository; then one error node per folder it could not read.
     pub fn handle(&self, folder: &dyn Directory) -> (Graph, ScanReport) {
         let mut report = ScanReport::default();
         let mut rust = RustVisitor::default();
         let mut dotnet = DotNetVisitor::default();
         let mut typescript = TypeScriptVisitor::default();
-        report.time("walking the folders", || {
+        let unreadable = report.time("walking the folders", || {
             walk(folder, &mut [&mut rust, &mut dotnet, &mut typescript])
         });
         let graphs = [
@@ -26,7 +27,11 @@ impl ScanRepositoryUseCase {
             graph_of(dotnet, ".NET", &mut report),
             graph_of(typescript, "TypeScript", &mut report),
         ];
-        (Graph::merged(graphs), report)
+        let mut graph = Graph::merged(graphs);
+        for folder in unreadable {
+            graph.add_error_node(folder.name, folder.error.to_string());
+        }
+        (graph, report)
     }
 }
 
@@ -90,8 +95,29 @@ mod tests {
 
         assert_eq!(
             node_names(use_case.handle(&folder)),
-            vec!["tools", "secret", "Api", "web"]
+            vec!["tools", "Api", "web", "secret"]
         );
+    }
+
+    #[test]
+    fn handle_of_an_unreadable_folder_shows_it_as_one_error_node() {
+        let folder = StubDirectory::new("my-repo")
+            .with_file("Cargo.toml", "[workspace]\nmembers = [\"shop\"]\n")
+            .with_directory(StubDirectory::unreadable("secret"))
+            .with_directory(
+                StubDirectory::new("shop").with_file("Cargo.toml", "[package]\nname = \"shop\"\n"),
+            );
+
+        let (graph, _) = ScanRepositoryUseCase.handle(&folder);
+
+        let errors: Vec<(&str, Option<&str>)> = graph
+            .nodes
+            .iter()
+            .filter(|node| node.error.is_some())
+            .map(|node| (node.name.as_str(), node.error.as_deref()))
+            .collect();
+        assert_eq!(errors, vec![("secret", Some("permission denied"))]);
+        assert_eq!(names_of(&graph), vec!["my-repo", "secret"]);
     }
 
     #[test]

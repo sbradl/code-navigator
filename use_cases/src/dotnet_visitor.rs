@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
 use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
-use crate::visitor::{folder_name, follow, split_extension};
+use crate::visitor::{follow, split_extension};
 use crate::{File, Graph, NodeId, Visitor};
 
 /// MSBuild projects: C#, F#, Visual Basic, and C++, managed or native.
@@ -65,10 +65,6 @@ impl Visitor for DotNetVisitor {
             Ok(paths) => self.add_solution(folder_path, name, paths),
             Err(error) => self.builder.add_error_node(file_name, &error),
         }
-    }
-
-    fn visit_unreadable_directory(&mut self, folder_path: &[String], error: &io::Error) {
-        self.builder.add_error_node(folder_name(folder_path), error);
     }
 
     fn graph(mut self) -> Graph {
@@ -324,13 +320,6 @@ EndProject
 
         assert_eq!(names_of(&graph), vec!["Shop.csproj"]);
         assert!(graph.nodes[0].error.is_some());
-    }
-
-    #[test]
-    fn an_unreadable_folder_is_an_error_node() {
-        let root = StubDirectory::new("repo").with_directory(StubDirectory::unreadable("secret"));
-
-        assert!(graph_of(&root).nodes[0].error.is_some());
     }
 
     fn shop_with_code() -> StubDirectory {
