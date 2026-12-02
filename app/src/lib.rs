@@ -16,6 +16,8 @@ mod main_window;
 mod process_launcher;
 mod scan;
 mod top_bar;
+#[cfg(test)]
+mod zoom_performance;
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use crate::{DependencyCount, Diff, Node, NodeId, PerNode};
 
@@ -71,43 +71,38 @@ impl Graph {
     /// every dependency of a node beneath one of them counts for that one.
     /// None of `nodes` may sit beneath another.
     pub fn dependencies_between(&self, nodes: &[NodeId]) -> Vec<DependencyCount<usize>> {
-        let position: HashMap<NodeId, usize> = nodes
-            .iter()
-            .enumerate()
-            .map(|(position, node)| (*node, position))
-            .collect();
-        let mut counts = BTreeMap::new();
+        let counted_as = self.counted_as(nodes);
+        let mut counts = HashMap::new();
         for node in self
             .nodes
             .iter()
             .filter(|node| !node.dependencies.is_empty())
         {
-            self.count_dependencies(node, &position, &mut counts);
+            count_dependencies(node, &counted_as, &mut counts);
         }
-        counts
+        let mut counts: Vec<_> = counts
             .into_iter()
             .map(|((from, to), count)| DependencyCount { from, to, count })
-            .collect()
+            .collect();
+        counts.sort_by_key(|count| (count.from, count.to));
+        counts
     }
 
-    /// Adds the dependencies of `node` to `counts`, between the shown nodes they count for.
-    fn count_dependencies(
-        &self,
-        node: &Node,
-        position: &HashMap<NodeId, usize>,
-        counts: &mut BTreeMap<(usize, usize), usize>,
-    ) {
-        let Some(from) = self.shown_as(node.id, position) else {
-            return;
-        };
-        for dependency in &node.dependencies {
-            match self.shown_as(dependency.target, position) {
-                Some(to) if to != from => {
-                    *counts.entry((from, to)).or_default() += dependency.count
-                }
-                _ => {}
+    /// Per node, the position in `nodes` of the one it is or sits beneath, worked out
+    /// once from the top down rather than per dependency.
+    fn counted_as(&self, nodes: &[NodeId]) -> PerNode<Option<usize>> {
+        let mut counted_as = PerNode(vec![None; self.nodes.len()]);
+        for (position, node) in nodes.iter().enumerate() {
+            counted_as[*node] = Some(position);
+        }
+        let mut waiting = self.children_of(None);
+        while let Some(node) = waiting.pop() {
+            for child in &self.nodes[node].children {
+                counted_as[*child] = counted_as[*child].or(counted_as[node]);
+                waiting.push(*child);
             }
         }
+        counted_as
     }
 
     /// Per parent (`None` for the top level), the dependencies between its children,
@@ -189,18 +184,6 @@ impl Graph {
         self.children_of(parent)
             .into_iter()
             .find(|child| self.nodes[*child].name == name)
-    }
-
-    /// The position of the shown node that `node` is, or sits beneath.
-    fn shown_as(&self, node: NodeId, position: &HashMap<NodeId, usize>) -> Option<usize> {
-        let mut current = Some(node);
-        while let Some(node) = current {
-            if let Some(shown) = position.get(&node) {
-                return Some(*shown);
-            }
-            current = self.nodes[node].parent;
-        }
-        None
     }
 
     fn add(&mut self, graph: Graph) {
@@ -415,5 +398,22 @@ mod tests {
             "shop holds only its children"
         );
         assert_eq!(graph.shared_path(&[NodeId(2), NodeId(5)]), None);
+    }
+}
+
+/// Adds the dependencies of `node` to `counts`, between the shown nodes they count for.
+fn count_dependencies(
+    node: &Node,
+    counted_as: &PerNode<Option<usize>>,
+    counts: &mut HashMap<(usize, usize), usize>,
+) {
+    let Some(from) = counted_as[node.id] else {
+        return;
+    };
+    for dependency in &node.dependencies {
+        match counted_as[dependency.target] {
+            Some(to) if to != from => *counts.entry((from, to)).or_default() += dependency.count,
+            _ => {}
+        }
     }
 }

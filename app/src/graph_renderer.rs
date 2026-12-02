@@ -1,6 +1,8 @@
+use std::collections::HashMap;
+
 use eframe::egui::{
-    Color32, Direction, FontId, Label, Layout, Painter, Pos2, Rect, Response, RichText, Sense,
-    Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, Widget, epaint::QuadraticBezierShape, pos2,
+    Color32, Direction, FontId, Label, Layout, Mesh, Painter, Pos2, Rect, Response, RichText,
+    Sense, Shape, Stroke, StrokeKind, Tooltip, Ui, UiBuilder, Vec2, Widget, pos2,
 };
 use use_cases::{DependencyViewModel, GraphViewModel, Highlight, NodeId, NodeViewModel};
 
@@ -18,6 +20,8 @@ const LINE_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(90, 180, 230, 
 const LIT_LINE_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(140, 220, 255, 230);
 /// How far a line bends sideways, as a share of its length.
 const LINE_BEND: f32 = 0.18;
+/// On screen, about how long each straight piece of a curved line is.
+const CURVE_PIECE_LENGTH: f32 = 60.0;
 const ARROW_LENGTH: f32 = 10.0;
 /// On screen, a node opens to show its children between these radii, fading from filled to outlined.
 const OPEN_START: f32 = 180.0;
@@ -29,6 +33,8 @@ const NAME_SIZES: (f32, f32) = (15.0, 26.0);
 const OPEN_NAME_SIZES: (f32, f32) = (16.0, 24.0);
 const LINE_COUNT_SIZE: f32 = 14.0;
 /// How far one wheel notch (in points) zooms.
+/// Between the pointer and its tooltip: more than a mouse cursor is tall.
+const TOOLTIP_GAP: f32 = 28.0;
 const WHEEL_ZOOM: f32 = 0.0015;
 
 /// What the developer did with the graph.
@@ -72,6 +78,23 @@ struct Camera {
 struct Lines {
     shown: Vec<NodeId>,
     dependencies: Vec<DependencyViewModel>,
+    /// Counted once per new set of lines, not per node and frame.
+    busy: HashMap<NodeId, Busy>,
+}
+
+impl Lines {
+    fn new(shown: &[NodeId], dependencies: Vec<DependencyViewModel>) -> Self {
+        let mut busy: HashMap<NodeId, Busy> = HashMap::new();
+        for line in &dependencies {
+            busy.entry(line.to).or_default().incoming += line.count;
+            busy.entry(line.from).or_default().outgoing += line.count;
+        }
+        Self {
+            shown: shown.to_vec(),
+            dependencies,
+            busy,
+        }
+    }
 }
 
 /// The nodes of one frame: open ones show their children, shown ones are drawn filled.
@@ -215,10 +238,7 @@ impl GraphRenderer {
         dependencies: &dyn Fn(&[NodeId]) -> Vec<DependencyViewModel>,
     ) {
         if self.lines.shown != shown {
-            self.lines = Lines {
-                shown: shown.to_vec(),
-                dependencies: dependencies(shown),
-            };
+            self.lines = Lines::new(shown, dependencies(shown));
         }
     }
 
@@ -320,13 +340,24 @@ impl GraphRenderer {
     ) -> Vec<(Pos2, usize)> {
         let focus = self.beneath(focus);
         let mut counts = Vec::new();
+        let mut faint = Mesh::default();
         for line in &self.lines.dependencies {
             let lit = focus.contains(&line.from) || focus.contains(&line.to);
-            let middle = self.draw_line(painter, line, camera, area, lit);
+            let curve = self.curve(line, camera, area);
+            if !Rect::from_points(&curve).intersects(area) {
+                continue;
+            }
+            let width = (line.width * 0.5).max(1.0);
+            match lit {
+                true => draw_lit_line(painter, curve, width),
+                false => add_faint_line(&mut faint, curve, width),
+            }
             if lit && line.count > 1 {
-                counts.push((middle, line.count));
+                counts.push((point_on(curve, 0.5), line.count));
             }
         }
+        // one mesh for the many faint lines: far cheaper than a shape for each
+        painter.add(faint);
         counts
     }
 
@@ -369,31 +400,12 @@ impl GraphRenderer {
 
     /// The node's dependencies among the lines shown.
     fn busy(&self, node: NodeId) -> Busy {
-        let sum = |touches: &dyn Fn(&DependencyViewModel) -> bool| {
-            let lines = self.lines.dependencies.iter().filter(|line| touches(line));
-            lines.map(|line| line.count).sum()
-        };
-        Busy {
-            incoming: sum(&|line| line.to == node),
-            outgoing: sum(&|line| line.from == node),
-        }
+        self.lines.busy.get(&node).copied().unwrap_or_default()
     }
 
-    /// From circle edge to circle edge, with an arrow at the node depended on;
-    /// bent to one side, so lines both ways between two nodes stay apart. Returns its middle.
-    fn draw_line(
-        &self,
-        painter: &Painter,
-        line: &DependencyViewModel,
-        camera: Camera,
-        area: Rect,
-        lit: bool,
-    ) -> Pos2 {
-        let colour = match lit {
-            true => LIT_LINE_COLOR,
-            false => LINE_COLOR,
-        };
-        let width = (line.width * 0.5).max(1.0);
+    /// On screen, from circle edge to circle edge, bent to one side, so lines both
+    /// ways between two nodes stay apart: start, bend and end of a quadratic curve.
+    fn curve(&self, line: &DependencyViewModel, camera: Camera, area: Rect) -> [Pos2; 3] {
         let from = &self.view_model.nodes[line.from];
         let to = &self.view_model.nodes[line.to];
         let start = camera.to_screen(pos2(from.x, from.y), area);
@@ -401,26 +413,64 @@ impl GraphRenderer {
         let bend = start + (end - start) / 2.0 + (end - start).rot90() * LINE_BEND;
         let start = start + (bend - start).normalized() * from.radius * camera.scale;
         let end = end + (bend - end).normalized() * to.radius * camera.scale;
-        painter.add(QuadraticBezierShape::from_points_stroke(
-            [start, bend, end],
-            false,
-            Color32::TRANSPARENT,
-            Stroke::new(width, colour),
-        ));
-        draw_arrow_head(painter, end, (end - bend).normalized(), width, colour);
-        pos2(0.0, 0.0) + (start.to_vec2() + bend.to_vec2() * 2.0 + end.to_vec2()) / 4.0
+        [start, bend, end]
     }
 }
 
-/// Points along `direction` to `tip`, wider for thicker lines.
-fn draw_arrow_head(painter: &Painter, tip: Pos2, direction: Vec2, width: f32, colour: Color32) {
+/// At most `most` straight pieces, more for longer curves: much cheaper to draw than an exact curve.
+fn flattened(curve: [Pos2; 3], most: f32) -> impl Iterator<Item = Pos2> + Clone {
+    let length = curve[0].distance(curve[1]) + curve[1].distance(curve[2]);
+    let pieces = (length / CURVE_PIECE_LENGTH).clamp(2.0, most) as usize;
+    (0..=pieces).map(move |piece| point_on(curve, piece as f32 / pieces as f32))
+}
+
+/// The point at `t`, 0 at the start to 1 at the end, of a quadratic curve.
+fn point_on([start, bend, end]: [Pos2; 3], t: f32) -> Pos2 {
+    let rest = 1.0 - t;
+    let vector =
+        start.to_vec2() * rest * rest + bend.to_vec2() * 2.0 * rest * t + end.to_vec2() * t * t;
+    vector.to_pos2()
+}
+
+/// Smooth edges, with an arrow at the node depended on.
+fn draw_lit_line(painter: &Painter, curve: [Pos2; 3], width: f32) {
+    painter.add(Shape::line(
+        flattened(curve, 8.0).collect(),
+        Stroke::new(width, LIT_LINE_COLOR),
+    ));
+    let arrow = arrow_head(curve, width).to_vec();
+    painter.add(Shape::convex_polygon(arrow, LIT_LINE_COLOR, Stroke::NONE));
+}
+
+/// Without smoothed edges, which a faint line does not need.
+fn add_faint_line(mesh: &mut Mesh, curve: [Pos2; 3], width: f32) {
+    // a faint line hides its corners well, and there are thousands of them
+    let points = flattened(curve, 4.0);
+    for (from, to) in points.clone().zip(points.skip(1)) {
+        let side = (to - from).normalized().rot90() * width / 2.0;
+        let corners = [from + side, from - side, to - side, to + side];
+        add_polygon(mesh, &corners);
+    }
+    add_polygon(mesh, &arrow_head(curve, width));
+}
+
+/// A convex polygon, as a fan of triangles.
+fn add_polygon(mesh: &mut Mesh, corners: &[Pos2]) {
+    let first = mesh.vertices.len() as u32;
+    for corner in corners {
+        mesh.colored_vertex(*corner, LINE_COLOR);
+    }
+    for next in 1..corners.len() as u32 - 1 {
+        mesh.add_triangle(first, first + next, first + next + 1);
+    }
+}
+
+/// Points along the curve's end to its tip, wider for thicker lines.
+fn arrow_head([_, bend, tip]: [Pos2; 3], width: f32) -> [Pos2; 3] {
+    let direction = (tip - bend).normalized();
     let back = tip - direction * ARROW_LENGTH;
     let side = direction.rot90() * (ARROW_LENGTH / 2.0 + width);
-    painter.add(Shape::convex_polygon(
-        vec![tip, back + side, back - side],
-        colour,
-        Stroke::NONE,
-    ));
+    [tip, back + side, back - side]
 }
 
 /// White on a dark pill, so it reads above lines and nodes.
@@ -490,19 +540,24 @@ fn outline(node: &NodeViewModel, selected: bool) -> Stroke {
 
 fn draw_background(painter: &Painter, area: Rect) {
     painter.rect_filled(area, 0.0, BACKGROUND);
+    let mut dots = Mesh::default();
     let mut y = area.top();
     while y < area.bottom() {
         let mut x = area.left();
         while x < area.right() {
-            painter.circle_filled(pos2(x, y), 1.0, GRID_DOT);
+            dots.add_colored_rect(
+                Rect::from_center_size(pos2(x, y), Vec2::splat(2.0)),
+                GRID_DOT,
+            );
             x += GRID_SPACING;
         }
         y += GRID_SPACING;
     }
+    painter.add(dots);
 }
 
 /// How many dependencies point to a node and from it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Busy {
     incoming: usize,
     outgoing: usize,
@@ -528,7 +583,7 @@ fn draw_open_node(
     let name_at = center - Vec2::new(0.0, radius * (0.89 * openness));
     let size = font_size(radius * 0.08, OPEN_NAME_SIZES);
     let name = Rect::from_center_size(name_at, Vec2::new(radius, size + 4.0));
-    put(
+    let name = put(
         ui,
         name,
         Label::new(
@@ -539,8 +594,8 @@ fn draw_open_node(
         )
         .sense(Sense::click())
         .selectable(false),
-    )
-    .on_hover_text(hover_text(node, None))
+    );
+    with_tooltip(name, || hover_text(node, None))
 }
 
 /// `None` when the node is outside the view.
@@ -560,7 +615,7 @@ fn draw_node(
     }
     let circle = draw_circle(ui, node, area, bounds, selected);
     if radius < NAME_MIN_RADIUS {
-        return Some(circle.on_hover_text(&node.name));
+        return Some(with_tooltip(circle, || node.name.clone()));
     }
     let size = font_size(radius * 0.18, NAME_SIZES);
     let name = draw_name(ui, node, bounds, size, busy);
@@ -592,14 +647,24 @@ fn draw_circle(
 
 /// The hover text sits on the name: on the bare circle it would become the circle's accessible name.
 fn draw_name(ui: &mut Ui, node: &NodeViewModel, bounds: Rect, size: f32, busy: Busy) -> Response {
-    put(
+    let name = put(
         ui,
         bounds,
         Label::new(RichText::new(&node.name).size(size).color(NAME_COLOR))
             .sense(Sense::click())
             .selectable(false),
-    )
-    .on_hover_text(hover_text(node, Some(busy)))
+    );
+    with_tooltip(name, || hover_text(node, Some(busy)))
+}
+
+/// Beside the pointer, below and right of it, clear of the mouse cursor;
+/// the text is only made while it shows.
+fn with_tooltip(response: Response, text: impl FnOnce() -> String) -> Response {
+    Tooltip::for_enabled(&response)
+        .at_pointer()
+        .gap(TOOLTIP_GAP)
+        .show(|ui| ui.label(text()));
+    response
 }
 
 /// Just below the name.

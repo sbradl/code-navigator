@@ -15,6 +15,10 @@ run = [
 description = "Run all tests"
 run = "cargo test --workspace"
 
+[tasks.zoom-performance]
+description = "Time frames while zooming through large made-up repositories"
+run = "cargo test --release -p app zoom_performance -- --ignored --nocapture --test-threads 1"
+
 [tasks.check]
 description = "Everything CI and the pre-push hook run"
 depends = ["format", "architecture", "test"]
