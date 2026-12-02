@@ -42,7 +42,7 @@ pub use find_changes::FindChangesUseCase;
 pub use graph::Graph;
 pub use graph_layout::GraphLayout;
 pub use graph_view_model::{DependencyViewModel, GraphViewModel, Highlight, NodeViewModel};
-pub use node::{Node, NodeId, SourceLocation};
+pub use node::{Node, NodeId, PerNode, SourceLocation};
 pub use open_editor::OpenEditorUseCase;
 pub use ports::{DiffSource, EditorSettings, ProgramLauncher};
 pub use reference_commit::{InvalidCommit, ReferenceCommit};

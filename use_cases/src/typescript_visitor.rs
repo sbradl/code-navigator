@@ -279,7 +279,7 @@ mod tests {
         let graph = graph_of(&root);
 
         assert_eq!(names_of(&graph), vec!["web"]);
-        assert!(graph.nodes[0].error.is_some());
+        assert!(graph.nodes[NodeId(0)].error.is_some());
     }
 
     #[test]

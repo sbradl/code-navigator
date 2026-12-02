@@ -1,4 +1,4 @@
-use std::ops::{Index, IndexMut};
+use std::ops::{Deref, DerefMut, Index, IndexMut};
 
 use crate::Dependency;
 
@@ -6,32 +6,68 @@ use crate::Dependency;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub usize);
 
-/// A list per node id, like the nodes of a graph, reads `list[node]`.
-impl<T> Index<NodeId> for [T] {
+/// A list with one entry per node, in node id order: reads `list[node]`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PerNode<T>(pub Vec<T>);
+
+impl<T> Index<NodeId> for PerNode<T> {
     type Output = T;
 
     fn index(&self, node: NodeId) -> &T {
-        &self[node.0]
+        &self.0[node.0]
     }
 }
 
-impl<T> IndexMut<NodeId> for [T] {
+impl<T> IndexMut<NodeId> for PerNode<T> {
     fn index_mut(&mut self, node: NodeId) -> &mut T {
-        &mut self[node.0]
+        &mut self.0[node.0]
     }
 }
 
-impl<T> Index<NodeId> for Vec<T> {
-    type Output = T;
+impl<T> Deref for PerNode<T> {
+    type Target = Vec<T>;
 
-    fn index(&self, node: NodeId) -> &T {
-        &self[node.0]
+    fn deref(&self) -> &Vec<T> {
+        &self.0
     }
 }
 
-impl<T> IndexMut<NodeId> for Vec<T> {
-    fn index_mut(&mut self, node: NodeId) -> &mut T {
-        &mut self[node.0]
+impl<T> DerefMut for PerNode<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        &mut self.0
+    }
+}
+
+impl<T> FromIterator<T> for PerNode<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self {
+        PerNode(items.into_iter().collect())
+    }
+}
+
+impl<T> IntoIterator for PerNode<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a PerNode<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut PerNode<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut()
     }
 }
 

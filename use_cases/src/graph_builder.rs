@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::io;
 
-use crate::{Graph, Node, NodeId, SourceLocation};
+use crate::{Graph, Node, NodeId, PerNode, SourceLocation};
 
 /// Builds a graph whose nodes refer to each other by key, in any order:
 /// a reference counts once its key leads to a node.
 #[derive(Default)]
 pub(crate) struct GraphBuilder {
-    nodes: Vec<Node>,
+    nodes: PerNode<Node>,
     keys: HashMap<String, NodeId>,
     references: Vec<(NodeId, String, &'static str)>,
 }

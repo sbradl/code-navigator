@@ -1,10 +1,10 @@
-use crate::NodeId;
+use crate::{NodeId, PerNode};
 
 /// Every node of the graph, laid out: children sit inside their parent.
 #[derive(Debug, Default, PartialEq)]
 pub struct GraphViewModel {
     /// Indexed by node id.
-    pub nodes: Vec<NodeViewModel>,
+    pub nodes: PerNode<NodeViewModel>,
     pub top_level: Vec<NodeId>,
 }
 

@@ -405,7 +405,7 @@ mod tests {
     fn a_path_dependency_names_cargo_toml_as_its_reason() {
         let root = shop_and_billing("dependencies", BILLING_BY_PATH);
 
-        let shop = &graph_of(&root).nodes[1];
+        let shop = &graph_of(&root).nodes[NodeId(1)];
 
         assert_eq!(shop.dependencies[0].reasons, vec!["path in Cargo.toml"]);
     }

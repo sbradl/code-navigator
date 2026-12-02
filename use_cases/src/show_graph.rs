@@ -4,7 +4,7 @@ use std::rc::Rc;
 use crate::connected_order::connected_order;
 use crate::{
     DependencyCount, DependencyViewModel, Diff, Graph, GraphLayout, GraphViewModel, Highlight,
-    Node, NodeId, NodeViewModel,
+    Node, NodeId, NodeViewModel, PerNode,
 };
 
 const NODE_RADIUS: f32 = 50.0;
@@ -31,7 +31,7 @@ impl ShowGraphUseCase {
     ) -> GraphViewModel {
         let changed = graph.changed(diff);
         let shown = shown_nodes(graph, &changed, restriction);
-        let mut nodes: Vec<NodeViewModel> = graph
+        let mut nodes: PerNode<NodeViewModel> = graph
             .nodes
             .iter()
             .map(|node| node_view_model(node, changed[node.id], &shown))
@@ -58,8 +58,8 @@ impl ShowGraphUseCase {
     fn place_top_level(
         &self,
         graph: &Graph,
-        shown: &[bool],
-        nodes: &mut [NodeViewModel],
+        shown: &PerNode<bool>,
+        nodes: &mut PerNode<NodeViewModel>,
     ) -> Vec<NodeId> {
         let siblings = graph.dependencies_between_siblings();
         let top_level: Vec<NodeId> = graph
@@ -77,7 +77,12 @@ impl ShowGraphUseCase {
         top_level
     }
 
-    fn place_children(&self, nodes: &mut [NodeViewModel], parent: NodeId, siblings: &Siblings) {
+    fn place_children(
+        &self,
+        nodes: &mut PerNode<NodeViewModel>,
+        parent: NodeId,
+        siblings: &Siblings,
+    ) {
         let (x, y, radius) = (nodes[parent].x, nodes[parent].y, nodes[parent].radius);
         let children = connected_order(&nodes[parent].children, ties(siblings, Some(parent)));
         nodes[parent].children = children.clone();
@@ -97,11 +102,15 @@ fn ties(siblings: &Siblings, parent: Option<NodeId>) -> &[DependencyCount] {
 }
 
 /// Per node id; a restriction keeps its nodes, everything beneath and above them, and the changed nodes.
-fn shown_nodes(graph: &Graph, changed: &[bool], restriction: Option<&[NodeId]>) -> Vec<bool> {
+fn shown_nodes(
+    graph: &Graph,
+    changed: &PerNode<bool>,
+    restriction: Option<&[NodeId]>,
+) -> PerNode<bool> {
     let Some(restriction) = restriction else {
-        return vec![true; graph.nodes.len()];
+        return PerNode(vec![true; graph.nodes.len()]);
     };
-    let mut shown = changed.to_vec();
+    let mut shown = changed.clone();
     for node in restriction {
         graph
             .path_to(*node)
@@ -112,7 +121,7 @@ fn shown_nodes(graph: &Graph, changed: &[bool], restriction: Option<&[NodeId]>) 
     shown
 }
 
-fn show_beneath(graph: &Graph, node: NodeId, shown: &mut [bool]) {
+fn show_beneath(graph: &Graph, node: NodeId, shown: &mut PerNode<bool>) {
     shown[node] = true;
     for child in &graph.nodes[node].children {
         show_beneath(graph, *child, shown);
@@ -132,7 +141,7 @@ fn top_level_radii(top_level: &[NodeId], ties: &[DependencyCount]) -> Vec<f32> {
         .collect()
 }
 
-fn node_view_model(node: &Node, changed: bool, shown: &[bool]) -> NodeViewModel {
+fn node_view_model(node: &Node, changed: bool, shown: &PerNode<bool>) -> NodeViewModel {
     NodeViewModel {
         id: node.id,
         name: node.name.clone(),
@@ -188,16 +197,20 @@ mod tests {
             ..Node::default()
         };
         let mut graph = Graph {
-            nodes: vec![node(0, "shop"), node(1, "billing"), node(2, "Cart.cs")],
+            nodes: PerNode(vec![
+                node(0, "shop"),
+                node(1, "billing"),
+                node(2, "Cart.cs"),
+            ]),
         };
-        graph.nodes[2].dependencies.push(Dependency {
+        graph.nodes[NodeId(2)].dependencies.push(Dependency {
             target: NodeId(1),
             count: 3,
             ..Dependency::default()
         });
-        graph.nodes[0].children.push(NodeId(2));
-        graph.nodes[2].parent = Some(NodeId(0));
-        graph.nodes[2].location = Some(SourceLocation {
+        graph.nodes[NodeId(0)].children.push(NodeId(2));
+        graph.nodes[NodeId(2)].parent = Some(NodeId(0));
+        graph.nodes[NodeId(2)].location = Some(SourceLocation {
             file: "shop/Cart.cs".to_string(),
             line: 1,
             last_line: 9,
@@ -225,13 +238,13 @@ mod tests {
         let view_model = use_case().handle(&graph, &diff, Some(&[NodeId(0)]));
 
         assert_eq!(view_model.top_level, vec![NodeId(0), NodeId(3)]);
-        assert_eq!(view_model.nodes[0].children, vec![NodeId(2)]);
+        assert_eq!(view_model.nodes[NodeId(0)].children, vec![NodeId(2)]);
     }
 
     #[test]
     fn children_sit_inside_their_parent_with_their_source_location() {
         let view_model = use_case().handle(&graph(), &Diff::default(), None);
-        let (shop, cart) = (&view_model.nodes[0], &view_model.nodes[2]);
+        let (shop, cart) = (&view_model.nodes[NodeId(0)], &view_model.nodes[NodeId(2)]);
 
         assert_eq!(view_model.top_level, vec![NodeId(0), NodeId(1)]);
         assert!((cart.x - shop.x).hypot(cart.y - shop.y) + cart.radius <= shop.radius);
@@ -242,7 +255,7 @@ mod tests {
     fn a_top_level_node_with_incoming_dependencies_is_larger() {
         let nodes = use_case().handle(&graph(), &Diff::default(), None).nodes;
 
-        assert!(nodes[1].radius > nodes[0].radius);
+        assert!(nodes[NodeId(1)].radius > nodes[NodeId(0)].radius);
     }
 
     #[test]
@@ -270,21 +283,21 @@ mod tests {
 
         let nodes = use_case().handle(&graph(), &diff, None).nodes;
 
-        assert!(nodes[0].changed && nodes[2].changed);
-        assert_eq!(nodes[0].highlight, Highlight::Changed);
-        assert!(!nodes[1].changed);
+        assert!(nodes[NodeId(0)].changed && nodes[NodeId(2)].changed);
+        assert_eq!(nodes[NodeId(0)].highlight, Highlight::Changed);
+        assert!(!nodes[NodeId(1)].changed);
     }
 
     #[test]
     fn an_error_outweighs_a_change_in_the_highlight() {
         let mut graph = graph();
-        graph.nodes[2].error = Some("could not parse".to_string());
+        graph.nodes[NodeId(2)].error = Some("could not parse".to_string());
         let diff = Diff::parse(
             "diff --git a/shop/Cart.cs b/shop/Cart.cs\n+++ b/shop/Cart.cs\n@@ -2 +2 @@\n-a\n+b\n",
         );
 
         let nodes = use_case().handle(&graph, &diff, None).nodes;
 
-        assert_eq!(nodes[2].highlight, Highlight::Error);
+        assert_eq!(nodes[NodeId(2)].highlight, Highlight::Error);
     }
 }

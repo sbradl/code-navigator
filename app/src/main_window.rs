@@ -438,7 +438,7 @@ mod tests {
 
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use use_cases::{Node, SourceLocation};
+    use use_cases::{Node, PerNode, SourceLocation};
 
     use super::*;
 
@@ -552,11 +552,15 @@ mod tests {
             ..Node::default()
         };
         let mut graph = Graph {
-            nodes: vec![node(0, "shop"), node(1, "billing"), node(2, "Cart.cs")],
+            nodes: PerNode(vec![
+                node(0, "shop"),
+                node(1, "billing"),
+                node(2, "Cart.cs"),
+            ]),
         };
-        graph.nodes[0].children.push(NodeId(2));
-        graph.nodes[2].parent = Some(NodeId(0));
-        graph.nodes[2].location = Some(SourceLocation {
+        graph.nodes[NodeId(0)].children.push(NodeId(2));
+        graph.nodes[NodeId(2)].parent = Some(NodeId(0));
+        graph.nodes[NodeId(2)].location = Some(SourceLocation {
             file: "shop/Cart.cs".to_string(),
             line: 1,
             last_line: 9,

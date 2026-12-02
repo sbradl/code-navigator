@@ -58,6 +58,7 @@ fn node_json(node: &Node, path: String) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PerNode;
 
     #[test]
     fn a_dependency_shows_its_ends_by_path_and_why() {
@@ -67,11 +68,11 @@ mod tests {
             ..Node::default()
         };
         let mut graph = Graph {
-            nodes: vec![node(0, "shop"), node(1, "Cart"), node(2, "billing")],
+            nodes: PerNode(vec![node(0, "shop"), node(1, "Cart"), node(2, "billing")]),
         };
-        graph.nodes[0].children.push(NodeId(1));
-        graph.nodes[1].parent = Some(NodeId(0));
-        graph.nodes[1].dependencies.push(Dependency {
+        graph.nodes[NodeId(0)].children.push(NodeId(1));
+        graph.nodes[NodeId(1)].parent = Some(NodeId(0));
+        graph.nodes[NodeId(1)].dependencies.push(Dependency {
             target: NodeId(2),
             count: 3,
             reasons: vec!["Invoice".to_string()],

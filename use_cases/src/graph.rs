@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 
-use crate::{DependencyCount, Diff, Node, NodeId};
+use crate::{DependencyCount, Diff, Node, NodeId, PerNode};
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Graph {
-    pub nodes: Vec<Node>,
+    pub nodes: PerNode<Node>,
 }
 
 impl Graph {
@@ -135,8 +135,8 @@ impl Graph {
     }
 
     /// Per node id: true when the node or a node beneath it holds a change.
-    pub fn changed(&self, diff: &Diff) -> Vec<bool> {
-        let mut changed = vec![false; self.nodes.len()];
+    pub fn changed(&self, diff: &Diff) -> PerNode<bool> {
+        let mut changed = PerNode(vec![false; self.nodes.len()]);
         for (file, range) in diff.changes() {
             for node in self.nodes.iter().filter(|node| node.holds(file, range)) {
                 for id in self.path_to(node.id) {
@@ -205,12 +205,12 @@ impl Graph {
 
     fn add(&mut self, graph: Graph) {
         let earlier = self.nodes.len();
-        let new_ids: Vec<NodeId> = graph
+        let new_ids: PerNode<NodeId> = graph
             .nodes
             .into_iter()
             .map(|node| self.push(node))
             .collect();
-        for node in &mut self.nodes[earlier..] {
+        for node in self.nodes.iter_mut().skip(earlier) {
             node.parent = node.parent.map(|parent| new_ids[parent]);
             node.children
                 .iter_mut()
@@ -257,10 +257,10 @@ mod tests {
     #[test]
     fn merged_graphs_renumber_the_later_nodes_and_their_dependencies() {
         let rust = Graph {
-            nodes: vec![node(0, "tools", None, vec![])],
+            nodes: PerNode(vec![node(0, "tools", None, vec![])]),
         };
         let typescript = Graph {
-            nodes: vec![
+            nodes: PerNode(vec![
                 node(
                     0,
                     "web",
@@ -272,12 +272,12 @@ mod tests {
                     }],
                 ),
                 node(1, "ui", None, vec![]),
-            ],
+            ]),
         };
 
         assert_eq!(
             Graph::merged([rust, typescript]).nodes,
-            vec![
+            PerNode(vec![
                 node(0, "tools", None, vec![]),
                 node(
                     1,
@@ -290,14 +290,14 @@ mod tests {
                     }]
                 ),
                 node(2, "ui", None, vec![]),
-            ]
+            ])
         );
     }
 
     fn tree() -> Graph {
         // shop > (api > orders, web > cart), billing; cart uses orders twice and billing once
         let mut graph = Graph {
-            nodes: vec![
+            nodes: PerNode(vec![
                 node(0, "shop", None, vec![]),
                 node(1, "api", None, vec![]),
                 node(2, "orders", None, vec![]),
@@ -320,11 +320,11 @@ mod tests {
                     ],
                 ),
                 node(5, "billing", None, vec![]),
-            ],
+            ]),
         };
         for (child, parent) in [(1, 0), (2, 1), (3, 0), (4, 3)] {
-            graph.nodes[child].parent = Some(NodeId(parent));
-            graph.nodes[parent].children.push(NodeId(child));
+            graph.nodes[NodeId(child)].parent = Some(NodeId(parent));
+            graph.nodes[NodeId(parent)].children.push(NodeId(child));
         }
         graph
     }
@@ -361,7 +361,7 @@ mod tests {
     #[test]
     fn a_change_marks_the_node_that_holds_it_and_all_above() {
         let mut graph = tree();
-        graph.nodes[2].location = Some(crate::SourceLocation {
+        graph.nodes[NodeId(2)].location = Some(crate::SourceLocation {
             file: "orders.cs".to_string(),
             line: 10,
             last_line: 20,
@@ -372,7 +372,7 @@ mod tests {
 
         assert_eq!(
             graph.changed(&diff),
-            vec![true, true, true, false, false, false]
+            PerNode(vec![true, true, true, false, false, false])
         );
     }
 
@@ -397,9 +397,9 @@ mod tests {
                 last_line: 1,
             })
         };
-        graph.nodes[2].location = at("shop/api/Orders.cs");
-        graph.nodes[4].location = at("shop/web/Cart.cs");
-        graph.nodes[5].folder = Some("billing".to_string());
+        graph.nodes[NodeId(2)].location = at("shop/api/Orders.cs");
+        graph.nodes[NodeId(4)].location = at("shop/web/Cart.cs");
+        graph.nodes[NodeId(5)].folder = Some("billing".to_string());
 
         assert_eq!(
             graph.shared_path(&[NodeId(2)]),

@@ -575,13 +575,14 @@ mod tests {
     use eframe::egui::Event;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+    use use_cases::PerNode;
 
     use super::*;
 
     /// shop holds Cart.cs; side by side with billing, both too small to open.
     fn shop_and_billing() -> GraphViewModel {
         GraphViewModel {
-            nodes: vec![
+            nodes: PerNode(vec![
                 NodeViewModel {
                     children: vec![NodeId(2)],
                     ..node(0, "shop", 62.5, 50.0)
@@ -594,7 +595,7 @@ mod tests {
                     detail: Some("shop/Cart.cs:1".to_string()),
                     ..node(2, "Cart.cs", 62.5, 27.0)
                 },
-            ],
+            ]),
             top_level: vec![NodeId(0), NodeId(1)],
         }
     }
@@ -666,7 +667,7 @@ mod tests {
     #[test]
     fn shows_the_error_of_a_node_as_a_tooltip_on_hover() {
         let mut view_model = shop_and_billing();
-        view_model.nodes[1].error = Some("permission denied".to_string());
+        view_model.nodes[NodeId(1)].error = Some("permission denied".to_string());
         let (mut harness, _) = showing(view_model);
         assert!(harness.query_by_label("permission denied").is_none());
 
