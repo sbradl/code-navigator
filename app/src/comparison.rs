@@ -1,6 +1,6 @@
-use use_cases::{Commit, Diff, ListRecentCommitsUseCase, ReferenceCommit};
+use use_cases::{Commit, Diff, ReferenceCommit};
 
-use crate::change_feed::ChangeFeed;
+use crate::change_feed::{ChangeFeed, DiffResult};
 
 /// The diff against the reference commit the developer chose, and the commits to choose from.
 pub struct Comparison {
@@ -11,19 +11,17 @@ pub struct Comparison {
     reference: ReferenceCommit,
     /// The reference commit chosen, until its diff arrives.
     comparing: Option<ReferenceCommit>,
-    list_commits: ListRecentCommitsUseCase,
     commits: Vec<Commit>,
 }
 
 impl Comparison {
-    pub fn new(changes: ChangeFeed, list_commits: ListRecentCommitsUseCase) -> Self {
+    pub fn new(changes: ChangeFeed) -> Self {
         Self {
             changes,
             diff: None,
             error: None,
             reference: ReferenceCommit::default(),
             comparing: None,
-            list_commits,
             commits: Vec::new(),
         }
     }
@@ -31,8 +29,8 @@ impl Comparison {
     /// Whether a diff arrived; `code_changed` runs for each new diff against the same reference commit.
     pub fn receive(&mut self, mut code_changed: impl FnMut()) -> bool {
         let mut arrived = false;
-        while let Ok((reference, result)) = self.changes.diffs.try_recv() {
-            if self.take(reference, result) {
+        while let Ok(result) = self.changes.diffs.try_recv() {
+            if self.take(result) {
                 code_changed();
             }
             arrived = true;
@@ -41,15 +39,14 @@ impl Comparison {
     }
 
     /// A new diff against the same reference commit means code changed: the nodes may have changed too.
-    fn take(&mut self, reference: ReferenceCommit, result: Result<Diff, String>) -> bool {
-        let same_reference = reference == self.reference;
-        self.reference = reference;
+    fn take(&mut self, result: DiffResult) -> bool {
+        let same_reference = result.reference == self.reference;
+        self.reference = result.reference;
         if self.comparing.as_ref() == Some(&self.reference) {
             self.comparing = None;
         }
-        // a commit changes the diff too, so the list stays current
-        self.commits = self.list_commits.handle();
-        match result {
+        self.commits = result.commits;
+        match result.diff {
             Ok(diff) => {
                 self.error = None;
                 self.diff.replace(diff).is_some() && same_reference

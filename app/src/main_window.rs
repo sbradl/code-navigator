@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use eframe::egui::{CentralPanel, Panel, Ui, ViewportCommand};
 use use_cases::{
-    ChooseEditorUseCase, CommitHistory, Editor, EditorSettings, ExportGraphUseCase, Graph,
-    ListRecentCommitsUseCase, NodeId, OpenEditorUseCase, ProgramLauncher, Repository,
+    ChooseEditorUseCase, Editor, EditorSettings, ExportGraphUseCase, Graph, NodeId,
+    OpenEditorUseCase, ProgramLauncher, Repository,
 };
 
 use crate::ScanResult;
@@ -30,7 +30,6 @@ pub struct Services {
     pub launcher: Rc<dyn ProgramLauncher>,
     pub editor_settings: Rc<dyn EditorSettings>,
     pub file_saver: Rc<dyn FileSaver>,
-    pub commit_history: Rc<dyn CommitHistory>,
 }
 
 pub struct MainWindow {
@@ -51,11 +50,10 @@ pub struct MainWindow {
 impl MainWindow {
     pub fn new(repository: Repository, services: Services) -> Self {
         let choose_editor = ChooseEditorUseCase::new(services.editor_settings);
-        let list_commits = ListRecentCommitsUseCase::new(services.commit_history);
         Self {
             repository,
             scan: Scan::start(services.scan),
-            comparison: Comparison::new(services.changes, list_commits),
+            comparison: Comparison::new(services.changes),
             view: GraphView::default(),
             open_editor: OpenEditorUseCase::new(services.launcher),
             editor: choose_editor.current(),
@@ -248,6 +246,7 @@ mod tests {
     use use_cases::{Commit, Diff, Node, PerNode, ReferenceCommit, ScanReport, SourceLocation};
 
     use super::*;
+    use crate::change_feed::DiffResult;
 
     #[derive(Default)]
     struct LauncherSpy(RefCell<Vec<(String, Vec<String>)>>);
@@ -288,20 +287,21 @@ mod tests {
         }
     }
 
-    struct CommitsStub;
-
-    impl CommitHistory for CommitsStub {
-        fn recent_commits(&self) -> Result<Vec<Commit>, String> {
-            let commit = |hash: &str, message: &str| Commit {
-                hash: hash.to_string(),
-                date: "2026-11-30 14:02".to_string(),
-                author: "Ada".to_string(),
-                message: message.to_string(),
-            };
-            Ok(vec![
+    /// The diff the change feed delivers, with two recent commits.
+    fn diff_result(reference: ReferenceCommit, diff: Diff) -> DiffResult {
+        let commit = |hash: &str, message: &str| Commit {
+            hash: hash.to_string(),
+            date: "2026-11-30 14:02".to_string(),
+            author: "Ada".to_string(),
+            message: message.to_string(),
+        };
+        DiffResult {
+            reference,
+            diff: Ok(diff),
+            commits: vec![
                 commit("aaaa111", "Add the cart"),
                 commit("bbbb222", "Fix billing"),
-            ])
+            ],
         }
     }
 
@@ -310,7 +310,7 @@ mod tests {
         saver: Rc<SaverSpy>,
         settings: Rc<SettingsSpy>,
         scans: Rc<Cell<u32>>,
-        diffs: Sender<crate::change_feed::DiffResult>,
+        diffs: Sender<DiffResult>,
         references: Receiver<ReferenceCommit>,
     }
 
@@ -343,7 +343,6 @@ mod tests {
             launcher: world.launcher.clone(),
             editor_settings: world.settings.clone(),
             file_saver: world.saver.clone(),
-            commit_history: Rc::new(CommitsStub),
         };
         (
             MainWindow::new(Repository::new("/home/me/shop").unwrap(), services),
@@ -470,7 +469,10 @@ mod tests {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world
             .diffs
-            .send((ReferenceCommit::LastCommit, Ok(Diff::parse(CHANGE))))
+            .send(diff_result(
+                ReferenceCommit::LastCommit,
+                Diff::parse(CHANGE),
+            ))
             .unwrap();
 
         let harness = harness(window);
@@ -490,7 +492,10 @@ mod tests {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world
             .diffs
-            .send((ReferenceCommit::LastCommit, Ok(Diff::parse(TWO_CHANGES))))
+            .send(diff_result(
+                ReferenceCommit::LastCommit,
+                Diff::parse(TWO_CHANGES),
+            ))
             .unwrap();
         let mut harness = harness(window);
         assert!(harness.query_by_label("+b").is_some());
@@ -544,14 +549,17 @@ mod tests {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world
             .diffs
-            .send((ReferenceCommit::LastCommit, Ok(Diff::default())))
+            .send(diff_result(ReferenceCommit::LastCommit, Diff::default()))
             .unwrap();
         let mut harness = harness(window);
         assert_eq!(world.scans.get(), 1);
 
         world
             .diffs
-            .send((ReferenceCommit::LastCommit, Ok(Diff::parse(CHANGE))))
+            .send(diff_result(
+                ReferenceCommit::LastCommit,
+                Diff::parse(CHANGE),
+            ))
             .unwrap();
         harness.run_steps(2);
 
@@ -601,7 +609,7 @@ mod tests {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world
             .diffs
-            .send((ReferenceCommit::LastCommit, Ok(Diff::default())))
+            .send(diff_result(ReferenceCommit::LastCommit, Diff::default()))
             .unwrap();
         let mut harness = harness(window);
         harness
@@ -638,7 +646,10 @@ mod tests {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world
             .diffs
-            .send((ReferenceCommit::LastCommit, Ok(Diff::parse(TWO_CHANGES))))
+            .send(diff_result(
+                ReferenceCommit::LastCommit,
+                Diff::parse(TWO_CHANGES),
+            ))
             .unwrap();
         let mut harness = harness(window);
         harness.get_by_label("shop").click_secondary();
@@ -662,7 +673,7 @@ mod tests {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world
             .diffs
-            .send((ReferenceCommit::LastCommit, Ok(Diff::default())))
+            .send(diff_result(ReferenceCommit::LastCommit, Diff::default()))
             .unwrap();
         let mut harness = harness(window);
         harness
@@ -679,7 +690,7 @@ mod tests {
 
         world
             .diffs
-            .send((ReferenceCommit::LastPush, Ok(Diff::parse(CHANGE))))
+            .send(diff_result(ReferenceCommit::LastPush, Diff::parse(CHANGE)))
             .unwrap();
         harness.run_steps(2);
 
