@@ -114,7 +114,10 @@ impl MainWindow {
     }
 
     fn receive_changes(&mut self) {
-        if self.comparison.receive(|| self.scan.again()) {
+        if let Some(arrived) = self.comparison.receive() {
+            if arrived.code_changed {
+                self.scan.again();
+            }
             self.view.outdate();
             self.diff_panel.refresh();
         }

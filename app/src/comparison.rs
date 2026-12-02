@@ -14,6 +14,12 @@ pub struct Comparison {
     commits: Vec<Commit>,
 }
 
+/// What diffs arriving at once mean for the rest of the window.
+pub struct Arrived {
+    /// The nodes may have changed too, so the code needs scanning again.
+    pub code_changed: bool,
+}
+
 impl Comparison {
     pub fn new(changes: ChangeFeed) -> Self {
         Self {
@@ -26,30 +32,41 @@ impl Comparison {
         }
     }
 
-    /// Whether a diff arrived; `code_changed` runs for each new diff against the same reference commit.
-    pub fn receive(&mut self, mut code_changed: impl FnMut()) -> bool {
+    /// The diffs that arrived since the last frame, if any.
+    pub fn receive(&mut self) -> Option<Arrived> {
         let mut arrived = false;
+        let mut code_changed = false;
         while let Ok(result) = self.changes.diffs.try_recv() {
-            if self.take(result) {
-                code_changed();
-            }
+            code_changed |= self.take(result);
             arrived = true;
         }
-        arrived
+        arrived.then_some(Arrived { code_changed })
     }
 
-    /// A new diff against the same reference commit means code changed: the nodes may have changed too.
+    /// Whether code changed: a new diff against the same reference commit replaced an earlier one.
     fn take(&mut self, result: DiffResult) -> bool {
-        let same_reference = result.reference == self.reference;
-        self.reference = result.reference;
-        if self.comparing.as_ref() == Some(&self.reference) {
+        let same_reference = self.switch_reference(result.reference);
+        self.commits = result.commits;
+        let replaced = self.keep_diff(result.diff);
+        replaced && same_reference
+    }
+
+    /// Whether the reference commit stayed the same; a chosen one is no longer being compared.
+    fn switch_reference(&mut self, reference: ReferenceCommit) -> bool {
+        let same_reference = reference == self.reference;
+        if self.comparing.as_ref() == Some(&reference) {
             self.comparing = None;
         }
-        self.commits = result.commits;
-        match result.diff {
+        self.reference = reference;
+        same_reference
+    }
+
+    /// Whether the diff replaced an earlier one; an error keeps the earlier diff.
+    fn keep_diff(&mut self, diff: Result<Diff, String>) -> bool {
+        match diff {
             Ok(diff) => {
                 self.error = None;
-                self.diff.replace(diff).is_some() && same_reference
+                self.diff.replace(diff).is_some()
             }
             Err(error) => {
                 self.error = Some(error);
