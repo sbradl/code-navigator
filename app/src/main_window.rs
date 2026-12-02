@@ -1,20 +1,22 @@
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui::{CentralPanel, Panel, Ui, ViewportCommand};
 use use_cases::{
-    ChooseEditorUseCase, Commit, CommitHistory, Diff, Editor, EditorSettings, ExportGraphUseCase,
-    Graph, ListRecentCommitsUseCase, NodeId, OpenEditorUseCase, ProgramLauncher, ReferenceCommit,
-    Repository, RingLayout, ScanReport, ShowGraphUseCase,
+    ChooseEditorUseCase, CommitHistory, Editor, EditorSettings, ExportGraphUseCase, Graph,
+    ListRecentCommitsUseCase, NodeId, OpenEditorUseCase, ProgramLauncher, Repository,
 };
 
 use crate::ScanResult;
 use crate::change_feed::ChangeFeed;
+use crate::comparison::Comparison;
 use crate::diff_panel::DiffPanel;
 use crate::editor_window::EditorWindow;
 use crate::file_saver::FileSaver;
-use crate::graph_renderer::{GraphAction, GraphRenderer};
+use crate::graph_renderer::GraphAction;
+use crate::graph_view::GraphView;
+use crate::scan::{GraphState, Scan};
 use crate::top_bar::{TopBar, TopBarAction};
 
 /// How often the window looks for a finished scan or a new diff.
@@ -33,75 +35,33 @@ pub struct Services {
 
 pub struct MainWindow {
     repository: Repository,
-    scan: Box<dyn Fn() -> Receiver<ScanResult>>,
-    scanning: Option<(Receiver<ScanResult>, Instant)>,
-    scan_took: Option<Duration>,
-    /// How long each step of the last scan took.
-    scan_report: ScanReport,
-    layout_took: Duration,
-    rescan_wanted: bool,
-    changes: ChangeFeed,
-    graph: GraphState,
-    diff: Option<Diff>,
-    diff_error: Option<String>,
-    /// The reference commit of the diff shown.
-    reference: ReferenceCommit,
-    /// The reference commit chosen, until its diff arrives.
-    comparing: Option<ReferenceCommit>,
-    selected: Vec<NodeId>,
-    /// The nodes shown besides the changed ones; `None` shows all.
-    restriction: Option<Vec<NodeId>>,
-    renderer: Option<GraphRenderer>,
-    /// The graph, diff or restriction changed since the renderer last got a view model.
-    outdated: bool,
-    show_graph: ShowGraphUseCase,
+    scan: Scan,
+    comparison: Comparison,
+    view: GraphView,
     open_editor: OpenEditorUseCase,
     choose_editor: ChooseEditorUseCase,
     editor: Editor,
     editor_window: EditorWindow,
     file_saver: Rc<dyn FileSaver>,
-    list_commits: ListRecentCommitsUseCase,
-    commits: Vec<Commit>,
     top_bar: TopBar,
     diff_panel: DiffPanel,
     message: Option<String>,
 }
 
-enum GraphState {
-    Scanning,
-    Done(Graph),
-    Failed(String),
-}
-
 impl MainWindow {
     pub fn new(repository: Repository, services: Services) -> Self {
         let choose_editor = ChooseEditorUseCase::new(services.editor_settings);
+        let list_commits = ListRecentCommitsUseCase::new(services.commit_history);
         Self {
             repository,
-            scanning: Some(((services.scan)(), Instant::now())),
-            scan: services.scan,
-            scan_took: None,
-            scan_report: ScanReport::default(),
-            layout_took: Duration::ZERO,
-            rescan_wanted: false,
-            changes: services.changes,
-            graph: GraphState::Scanning,
-            diff: None,
-            diff_error: None,
-            reference: ReferenceCommit::default(),
-            comparing: None,
-            selected: Vec::new(),
-            restriction: None,
-            renderer: None,
-            outdated: true,
-            show_graph: ShowGraphUseCase::new(Rc::new(RingLayout)),
+            scan: Scan::start(services.scan),
+            comparison: Comparison::new(services.changes, list_commits),
+            view: GraphView::default(),
             open_editor: OpenEditorUseCase::new(services.launcher),
             editor: choose_editor.current(),
             choose_editor,
             editor_window: EditorWindow::default(),
             file_saver: services.file_saver,
-            list_commits: ListRecentCommitsUseCase::new(services.commit_history),
-            commits: Vec::new(),
             top_bar: TopBar::default(),
             diff_panel: DiffPanel::default(),
             message: None,
@@ -142,127 +102,50 @@ impl eframe::App for MainWindow {
 }
 
 impl MainWindow {
-    fn receive_scan(&mut self) {
-        let Some((receiver, started)) = &self.scanning else {
-            return;
-        };
-        let Ok(result) = receiver.try_recv() else {
-            return;
-        };
-        self.scan_took = Some(started.elapsed());
-        self.scanning = None;
-        match result {
-            Ok((graph, report)) => {
-                self.scan_report = report;
-                self.replace_graph(graph);
-            }
-            Err(message) => self.graph = GraphState::Failed(message),
-        }
-        if std::mem::take(&mut self.rescan_wanted) {
-            self.rescan();
-        }
-    }
-
     /// Selection, restriction and diff filter stay on the nodes of the same names.
-    fn replace_graph(&mut self, graph: Graph) {
-        if let GraphState::Done(old) = &self.graph {
-            let same = |nodes: &[NodeId]| same_nodes(old, &graph, nodes);
-            self.selected = same_nodes(old, &graph, &self.selected);
-            self.restriction = self.restriction.as_deref().map(same);
+    fn receive_scan(&mut self) {
+        let Some(previous) = self.scan.receive() else {
+            return;
+        };
+        if let (GraphState::Done(old), Some(new)) = (&previous, self.scan.graph()) {
+            let same = |nodes: &[NodeId]| same_nodes(old, new, nodes);
+            self.view.renumber(same);
             self.diff_panel.renumber(same);
         }
-        self.graph = GraphState::Done(graph);
-        self.outdated = true;
+        self.view.outdate();
     }
 
-    /// A new diff against the same reference commit means code changed: the nodes may have changed too.
     fn receive_changes(&mut self) {
-        while let Ok((reference, result)) = self.changes.diffs.try_recv() {
-            let same_reference = reference == self.reference;
-            self.reference = reference;
-            if self.comparing.as_ref() == Some(&self.reference) {
-                self.comparing = None;
-            }
-            match result {
-                Ok(diff) => {
-                    if self.diff.replace(diff).is_some() && same_reference {
-                        self.rescan();
-                    }
-                    self.diff_error = None;
-                }
-                Err(error) => self.diff_error = Some(error),
-            }
-            self.outdated = true;
+        if self.comparison.receive(|| self.scan.again()) {
+            self.view.outdate();
             self.diff_panel.refresh();
-            // a commit changes the diff too, so the list stays current
-            self.commits = self.list_commits.handle();
-        }
-    }
-
-    fn rescan(&mut self) {
-        match self.scanning {
-            Some(_) => self.rescan_wanted = true,
-            None => self.scanning = Some(((self.scan)(), Instant::now())),
         }
     }
 
     fn show_top_bar(&mut self, ui: &mut Ui) -> Vec<TopBarAction> {
-        let path = self.zoom_path();
+        let path = self.view.zoom_path(self.scan.graph());
         let status = self.status();
-        let timings = self.timings();
-        let busy = self.busy();
+        let timings = format!("{}\n{}", self.scan.summary(), self.view.layout_timing());
+        let busy = self.comparison.busy().or_else(|| self.scan.busy());
         let state = crate::top_bar::State {
-            selected: self.selected.len(),
-            restricted: self.restriction.is_some(),
+            selected: self.view.selected().len(),
+            restricted: self.view.restricted(),
             diff_shown: self.diff_panel.open,
             timings: &timings,
             busy: busy.as_deref(),
-            commits: &self.commits,
+            commits: self.comparison.commits(),
         };
         Panel::top("top bar")
             .show(ui, |ui| self.top_bar.show(ui, &path, &status, state))
             .inner
     }
 
-    /// Where the middle of the view is.
-    fn zoom_path(&self) -> Vec<(NodeId, String)> {
-        match (&self.graph, &self.renderer) {
-            (GraphState::Done(graph), Some(renderer)) => renderer
-                .location()
-                .iter()
-                .map(|node| (*node, graph.nodes[*node].name.clone()))
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// Why the scan or the window is slow.
-    fn timings(&self) -> String {
-        let layout = format!(
-            "Laying out the graph: {:.1} s",
-            self.layout_took.as_secs_f32()
-        );
-        format!("{}\n{layout}", self.scan_report.summary())
-    }
-
-    /// Something the developer waits for, like a comparison or a scan.
-    fn busy(&self) -> Option<String> {
-        if let Some(reference) = &self.comparing {
-            return Some(format!("Comparing with {}...", reference_name(reference)));
-        }
-        let rescanning = self.scanning.is_some() && matches!(self.graph, GraphState::Done(_));
-        rescanning.then(|| "Scanning again...".to_string())
-    }
-
     fn status(&self) -> String {
-        if let Some(message) = self.message.as_ref().or(self.diff_error.as_ref()) {
+        if let Some(message) = self.message.as_ref().or(self.comparison.error()) {
             return message.clone();
         }
-        let changes = match &self.diff {
-            Some(diff) => format!("{} changed files", diff.files.len()),
-            None => "Looking for changes...".to_string(),
-        };
-        match self.scan_took {
+        let changes = self.comparison.changes();
+        match self.scan.took() {
             Some(took) => format!("{changes} · scanned in {:.1} s", took.as_secs_f32()),
             None => changes,
         }
@@ -270,15 +153,11 @@ impl MainWindow {
 
     fn handle_top_bar(&mut self, action: TopBarAction) {
         match action {
-            TopBarAction::ZoomTo(node) => self.zoom_to(node),
-            TopBarAction::Compare(reference) => {
-                self.comparing = Some(reference.clone());
-                // a send error only means the change feed is gone
-                let _ = self.changes.reference.send(reference);
-            }
-            TopBarAction::ShowDiff => self.show_diff_of(self.selected.clone()),
+            TopBarAction::ZoomTo(node) => self.view.zoom_to(node),
+            TopBarAction::Compare(reference) => self.comparison.compare_with(reference),
+            TopBarAction::ShowDiff => self.show_diff_of(self.view.selected().to_vec()),
             TopBarAction::HideDiff => self.diff_panel.open = false,
-            TopBarAction::ShowAll => self.restrict(None),
+            TopBarAction::ShowAll => self.view.restrict(None),
             TopBarAction::ChooseEditor => self.editor_window.open(&self.editor),
             TopBarAction::ExportGraph => self.export_graph(),
         }
@@ -288,11 +167,8 @@ impl MainWindow {
         if !self.diff_panel.open {
             return;
         }
-        let graph = match &self.graph {
-            GraphState::Done(graph) => Some(graph),
-            _ => None,
-        };
-        let (diff_panel, diff) = (&mut self.diff_panel, self.diff.as_ref());
+        let (graph, diff) = (self.scan.graph(), self.comparison.diff());
+        let diff_panel = &mut self.diff_panel;
         let width = ui.available_width() * 0.4;
         Panel::right("diff")
             .default_size(width)
@@ -301,15 +177,15 @@ impl MainWindow {
 
     /// The dropdown shows the file or folder holding the nodes' code.
     fn show_diff_of(&mut self, nodes: Vec<NodeId>) {
-        let path = match &self.graph {
-            GraphState::Done(graph) if !nodes.is_empty() => graph.shared_path(&nodes),
+        let path = match self.scan.graph() {
+            Some(graph) if !nodes.is_empty() => graph.shared_path(&nodes),
             _ => None,
         };
         self.diff_panel.show_nodes(nodes, path);
     }
 
     fn export_graph(&mut self) {
-        if let GraphState::Done(graph) = &self.graph {
+        if let Some(graph) = self.scan.graph() {
             let json = ExportGraphUseCase.handle(graph);
             self.message = self.file_saver.save("graph.json", &json).err();
         }
@@ -321,69 +197,28 @@ impl MainWindow {
     }
 
     fn show_graph(&mut self, ui: &mut Ui) -> Vec<GraphAction> {
-        let GraphState::Done(graph) = &self.graph else {
-            show_scan_state(ui, &self.graph);
-            return Vec::new();
-        };
-        if std::mem::take(&mut self.outdated) {
-            let diff = self.diff.clone().unwrap_or_default();
-            let started = Instant::now();
-            let view_model = self
-                .show_graph
-                .handle(graph, &diff, self.restriction.as_deref());
-            self.layout_took = started.elapsed();
-            match &mut self.renderer {
-                Some(renderer) => renderer.replace(view_model),
-                None => self.renderer = Some(GraphRenderer::new(view_model)),
+        match self.scan.graph() {
+            Some(graph) => self.view.show(ui, graph, self.comparison.diff()),
+            None => {
+                self.scan.show_state(ui);
+                Vec::new()
             }
-        }
-        let show_graph = &self.show_graph;
-        let dependencies = |shown: &[NodeId]| show_graph.dependencies(graph, shown);
-        match &mut self.renderer {
-            Some(renderer) => renderer.show(ui, &self.selected, &dependencies),
-            None => Vec::new(),
         }
     }
 
     fn handle_graph(&mut self, action: GraphAction) {
         match action {
-            GraphAction::Select {
-                node,
-                adding: false,
-            } => self.selected = vec![node],
-            GraphAction::Select { node, adding: true } => toggle(&mut self.selected, node),
-            GraphAction::ClearSelection => self.selected.clear(),
-            GraphAction::ZoomTo(node) => self.zoom_to(Some(node)),
+            GraphAction::Select { node, adding } => self.view.select(node, adding),
+            GraphAction::ClearSelection => self.view.clear_selection(),
+            GraphAction::ZoomTo(node) => self.view.zoom_to(Some(node)),
             GraphAction::OpenEditor(node) => self.open_editor_at(node),
             GraphAction::ShowDiff(node) => self.show_diff_of(vec![node]),
-            GraphAction::RestrictTo(node) => {
-                self.restrict(Some(self.with_selected(node)));
-                self.zoom_to(Some(node));
-            }
-        }
-    }
-
-    /// The node, and the selected nodes when it is one of them.
-    fn with_selected(&self, node: NodeId) -> Vec<NodeId> {
-        match self.selected.contains(&node) {
-            true => self.selected.clone(),
-            false => vec![node],
-        }
-    }
-
-    fn restrict(&mut self, nodes: Option<Vec<NodeId>>) {
-        self.restriction = nodes;
-        self.outdated = true;
-    }
-
-    fn zoom_to(&mut self, node: Option<NodeId>) {
-        if let Some(renderer) = &mut self.renderer {
-            renderer.zoom_to(node);
+            GraphAction::RestrictTo(node) => self.view.restrict_to(node),
         }
     }
 
     fn open_editor_at(&mut self, node: NodeId) {
-        let GraphState::Done(graph) = &self.graph else {
+        let Some(graph) = self.scan.graph() else {
             return;
         };
         if let Some(location) = &graph.nodes[node].location {
@@ -403,34 +238,6 @@ fn same_nodes(old: &Graph, new: &Graph, nodes: &[NodeId]) -> Vec<NodeId> {
         .collect()
 }
 
-fn reference_name(reference: &ReferenceCommit) -> String {
-    match reference {
-        ReferenceCommit::LastCommit => "the last commit".to_string(),
-        ReferenceCommit::LastPush => "the last push".to_string(),
-        ReferenceCommit::Specific(commit) => commit.get(..7).unwrap_or(commit).to_string(),
-    }
-}
-
-fn toggle(selected: &mut Vec<NodeId>, node: NodeId) {
-    match selected.iter().position(|known| *known == node) {
-        Some(index) => {
-            selected.remove(index);
-        }
-        None => selected.push(node),
-    }
-}
-
-fn show_scan_state(ui: &mut Ui, state: &GraphState) {
-    match state {
-        GraphState::Failed(message) => {
-            ui.label(format!("Scan failed: {message}"));
-        }
-        _ => {
-            ui.label("Scanning...");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
@@ -438,7 +245,7 @@ mod tests {
 
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use use_cases::{Node, PerNode, SourceLocation};
+    use use_cases::{Commit, Diff, Node, PerNode, ReferenceCommit, ScanReport, SourceLocation};
 
     use super::*;
 

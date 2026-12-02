@@ -1,6 +1,7 @@
 const APP_NAME: &str = "code navigator";
 
 mod change_feed;
+mod comparison;
 mod diff_panel;
 mod editor_settings_file;
 mod editor_window;
@@ -10,8 +11,10 @@ mod file_system;
 mod file_system_repository_selector;
 mod git_diff_source;
 mod graph_renderer;
+mod graph_view;
 mod main_window;
 mod process_launcher;
+mod scan;
 mod top_bar;
 
 use std::any::Any;
