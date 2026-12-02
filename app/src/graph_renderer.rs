@@ -1,16 +1,23 @@
 use eframe::egui::{
-    Align2, Color32, FontId, Label, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
-    Ui, Vec2, pos2,
+    Color32, Direction, FontId, Label, Layout, Painter, Pos2, Rect, Response, RichText, Sense,
+    Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, Widget, epaint::QuadraticBezierShape, pos2,
 };
 use use_cases::{DependencyViewModel, GraphViewModel, Highlight, NodeId, NodeViewModel};
 
-const LINE_COLOR: Color32 = Color32::from_gray(140);
-/// Lines that do not touch the selection, while there is one.
-const FADED_LINE_COLOR: Color32 = Color32::from_rgba_premultiplied(30, 30, 30, 30);
-const SELECTION_COLOR: Color32 = Color32::from_rgb(240, 220, 80);
-const NORMAL_COLOR: [u8; 3] = [40, 90, 60];
-const CHANGED_COLOR: [u8; 3] = [200, 120, 20];
-const ERROR_COLOR: [u8; 3] = [200, 40, 40];
+const BACKGROUND: Color32 = Color32::from_rgb(11, 22, 38);
+const GRID_DOT: Color32 = Color32::from_rgba_unmultiplied_const(120, 170, 220, 28);
+const GRID_SPACING: f32 = 26.0;
+const NODE_FILL: [u8; 3] = [22, 44, 72];
+const OUTLINE_COLOR: Color32 = Color32::from_rgb(90, 180, 230);
+const CHANGED_COLOR: Color32 = Color32::from_rgb(245, 150, 30);
+const ERROR_COLOR: Color32 = Color32::from_rgb(230, 60, 60);
+const SELECTION_COLOR: Color32 = Color32::WHITE;
+const NAME_COLOR: Color32 = Color32::from_rgb(200, 228, 248);
+/// Lines stay quiet until they touch the selected or hovered node.
+const LINE_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(90, 180, 230, 35);
+const LIT_LINE_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(140, 220, 255, 230);
+/// How far a line bends sideways, as a share of its length.
+const LINE_BEND: f32 = 0.18;
 const ARROW_LENGTH: f32 = 10.0;
 /// On screen, a node opens to show its children between these radii, fading from filled to outlined.
 const OPEN_START: f32 = 180.0;
@@ -115,12 +122,14 @@ impl GraphRenderer {
         let (area, background) =
             ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.view_size = area.size();
+        draw_background(&ui.painter_at(area), area);
         self.move_camera(ui, area, &background);
         let camera = self.camera.unwrap_or_else(|| self.camera_on(None));
         let frame = self.frame(camera, area);
         self.update_lines(&frame.shown, dependencies);
         self.location = self.location_at(&frame, camera, area);
-        let mut actions = self.draw(ui, &frame, camera, area, selected);
+        let focus = self.focus(ui, &frame, camera, area, selected);
+        let mut actions = self.draw(ui, &frame, camera, area, selected, &focus);
         if background.clicked() {
             actions.push(GraphAction::ClearSelection);
         }
@@ -234,10 +243,15 @@ impl GraphRenderer {
         camera: Camera,
         area: Rect,
         selected: &[NodeId],
+        focus: &[NodeId],
     ) -> Vec<GraphAction> {
         let mut actions = self.draw_open_nodes(ui, frame, camera, area, selected);
-        self.draw_lines(&ui.painter_at(area), camera, area, selected);
+        let counts = self.draw_lines(&ui.painter_at(area), camera, area, focus);
         actions.extend(self.draw_shown_nodes(ui, frame, camera, area, selected));
+        let painter = ui.painter_at(area);
+        for (at, count) in counts {
+            draw_count(&painter, at, count);
+        }
         actions
     }
 
@@ -265,17 +279,55 @@ impl GraphRenderer {
         actions
     }
 
-    /// Lines that do not touch the selection, or a node inside it, fade.
-    fn draw_lines(&self, painter: &Painter, camera: Camera, area: Rect, selected: &[NodeId]) {
-        let focus = self.beneath(selected);
+    /// The selected nodes and the one under the pointer.
+    fn focus(
+        &self,
+        ui: &Ui,
+        frame: &Frame,
+        camera: Camera,
+        area: Rect,
+        selected: &[NodeId],
+    ) -> Vec<NodeId> {
+        let mut focus = selected.to_vec();
+        focus.extend(self.hovered(ui, frame, camera, area));
+        focus
+    }
+
+    /// The smallest shown node under the pointer.
+    fn hovered(&self, ui: &Ui, frame: &Frame, camera: Camera, area: Rect) -> Option<NodeId> {
+        let pointer = ui.input(|input| input.pointer.hover_pos())?;
+        let radius = |node: &&NodeId| self.view_model.nodes[**node].radius;
+        frame
+            .shown
+            .iter()
+            .filter(|node| {
+                let view_model = &self.view_model.nodes[**node];
+                let center = camera.to_screen(pos2(view_model.x, view_model.y), area);
+                center.distance(pointer) <= view_model.radius * camera.scale
+            })
+            .min_by(|a, b| radius(a).total_cmp(&radius(b)))
+            .copied()
+    }
+
+    /// Lines that touch the focus, or a node inside it, light up.
+    /// Returns where the counts of the lit lines go, to be drawn above the nodes.
+    fn draw_lines(
+        &self,
+        painter: &Painter,
+        camera: Camera,
+        area: Rect,
+        focus: &[NodeId],
+    ) -> Vec<(Pos2, usize)> {
+        let focus = self.beneath(focus);
+        let mut counts = Vec::new();
         for line in &self.lines.dependencies {
-            let touches_focus = focus.contains(&line.from) || focus.contains(&line.to);
-            let colour = match focus.is_empty() || touches_focus {
-                true => LINE_COLOR,
-                false => FADED_LINE_COLOR,
-            };
-            self.draw_line(painter, line, camera, area, colour);
+            let lit = focus.contains(&line.from) || focus.contains(&line.to);
+            let middle = self.draw_line(painter, line, camera, area, lit);
+            if lit && line.count > 1 {
+                counts.push((middle, line.count));
+            }
         }
+        counts
     }
 
     fn draw_shown_nodes(
@@ -295,7 +347,7 @@ impl GraphRenderer {
                 camera,
                 area,
                 selected.contains(node),
-                self.incoming(*node),
+                self.busy(*node),
             ) {
                 actions.extend(node_actions(&response, view_model));
             }
@@ -315,39 +367,48 @@ impl GraphRenderer {
         found
     }
 
-    fn incoming(&self, node: NodeId) -> usize {
-        self.lines
-            .dependencies
-            .iter()
-            .filter(|line| line.to == node)
-            .map(|line| line.count)
-            .sum()
+    /// The node's dependencies among the lines shown.
+    fn busy(&self, node: NodeId) -> Busy {
+        let sum = |touches: &dyn Fn(&DependencyViewModel) -> bool| {
+            let lines = self.lines.dependencies.iter().filter(|line| touches(line));
+            lines.map(|line| line.count).sum()
+        };
+        Busy {
+            incoming: sum(&|line| line.to == node),
+            outgoing: sum(&|line| line.from == node),
+        }
     }
 
     /// From circle edge to circle edge, with an arrow at the node depended on;
-    /// lines both ways between two nodes sit side by side.
+    /// bent to one side, so lines both ways between two nodes stay apart. Returns its middle.
     fn draw_line(
         &self,
         painter: &Painter,
         line: &DependencyViewModel,
         camera: Camera,
         area: Rect,
-        colour: Color32,
-    ) {
+        lit: bool,
+    ) -> Pos2 {
+        let colour = match lit {
+            true => LIT_LINE_COLOR,
+            false => LINE_COLOR,
+        };
+        let width = (line.width * 0.5).max(1.0);
         let from = &self.view_model.nodes[line.from];
         let to = &self.view_model.nodes[line.to];
         let start = camera.to_screen(pos2(from.x, from.y), area);
         let end = camera.to_screen(pos2(to.x, to.y), area);
-        let direction = (end - start).normalized();
-        let beside = direction.rot90() * 3.0;
-        let start = start + direction * from.radius * camera.scale + beside;
-        let end = end - direction * to.radius * camera.scale + beside;
-        painter.line_segment([start, end], Stroke::new(line.width, colour));
-        draw_arrow_head(painter, end, direction, line.width, colour);
-        if line.count > 1 {
-            let middle = start + (end - start) / 2.0 + beside * 4.0;
-            draw_count(painter, middle, line.count, colour);
-        }
+        let bend = start + (end - start) / 2.0 + (end - start).rot90() * LINE_BEND;
+        let start = start + (bend - start).normalized() * from.radius * camera.scale;
+        let end = end + (bend - end).normalized() * to.radius * camera.scale;
+        painter.add(QuadraticBezierShape::from_points_stroke(
+            [start, bend, end],
+            false,
+            Color32::TRANSPARENT,
+            Stroke::new(width, colour),
+        ));
+        draw_arrow_head(painter, end, (end - bend).normalized(), width, colour);
+        pos2(0.0, 0.0) + (start.to_vec2() + bend.to_vec2() * 2.0 + end.to_vec2()) / 4.0
     }
 }
 
@@ -362,14 +423,22 @@ fn draw_arrow_head(painter: &Painter, tip: Pos2, direction: Vec2, width: f32, co
     ));
 }
 
-fn draw_count(painter: &Painter, at: Pos2, count: usize, colour: Color32) {
-    painter.text(
-        at,
-        Align2::CENTER_CENTER,
+/// White on a dark pill, so it reads above lines and nodes.
+fn draw_count(painter: &Painter, at: Pos2, count: usize) {
+    let text = painter.layout_no_wrap(
         count.to_string(),
         FontId::proportional(LINE_COUNT_SIZE),
-        colour,
+        Color32::WHITE,
     );
+    let pill = Rect::from_center_size(at, text.size() + Vec2::new(10.0, 4.0));
+    painter.rect(
+        pill,
+        pill.height() / 2.0,
+        BACKGROUND,
+        Stroke::new(1.0, LIT_LINE_COLOR),
+        StrokeKind::Outside,
+    );
+    painter.galley(pill.center() - text.size() / 2.0, text, Color32::WHITE);
 }
 
 impl Camera {
@@ -404,20 +473,39 @@ fn circle(node: &NodeViewModel) -> Rect {
     Rect::from_center_size(pos2(node.x, node.y), Vec2::splat(2.0 * node.radius))
 }
 
-fn colour(node: &NodeViewModel, alpha: f32) -> Color32 {
-    let [red, green, blue] = match node.highlight {
-        Highlight::None => NORMAL_COLOR,
-        Highlight::Changed => CHANGED_COLOR,
-        Highlight::Error => ERROR_COLOR,
-    };
-    Color32::from_rgba_unmultiplied(red, green, blue, (alpha * 255.0) as u8)
+fn fill(alpha: f32) -> Color32 {
+    let [red, green, blue] = NODE_FILL;
+    Color32::from_rgba_unmultiplied(red, green, blue, (alpha * 200.0) as u8)
 }
 
-fn outline(selected: bool, colour: Color32) -> Stroke {
-    match selected {
-        true => Stroke::new(3.0, SELECTION_COLOR),
-        false => Stroke::new(1.5, colour),
+/// The ring tells a selected, broken or changed node apart.
+fn outline(node: &NodeViewModel, selected: bool) -> Stroke {
+    match (selected, node.highlight) {
+        (true, _) => Stroke::new(3.0, SELECTION_COLOR),
+        (false, Highlight::Error) => Stroke::new(3.0, ERROR_COLOR),
+        (false, Highlight::Changed) => Stroke::new(3.0, CHANGED_COLOR),
+        (false, Highlight::None) => Stroke::new(1.2, OUTLINE_COLOR),
     }
+}
+
+fn draw_background(painter: &Painter, area: Rect) {
+    painter.rect_filled(area, 0.0, BACKGROUND);
+    let mut y = area.top();
+    while y < area.bottom() {
+        let mut x = area.left();
+        while x < area.right() {
+            painter.circle_filled(pos2(x, y), 1.0, GRID_DOT);
+            x += GRID_SPACING;
+        }
+        y += GRID_SPACING;
+    }
+}
+
+/// How many dependencies point to a node and from it.
+#[derive(Clone, Copy)]
+struct Busy {
+    incoming: usize,
+    outgoing: usize,
 }
 
 /// Fades from filled to a faint disc as it opens; its name moves to the top edge.
@@ -431,17 +519,26 @@ fn draw_open_node(
 ) -> Response {
     let center = camera.to_screen(pos2(node.x, node.y), area);
     let radius = node.radius * camera.scale;
-    let fill = colour(node, 1.0 - 0.8 * openness);
-    ui.painter_at(area)
-        .circle(center, radius, fill, outline(selected, colour(node, 1.0)));
+    ui.painter_at(area).circle(
+        center,
+        radius,
+        fill(1.0 - 0.8 * openness),
+        outline(node, selected),
+    );
     let name_at = center - Vec2::new(0.0, radius * (0.89 * openness));
     let size = font_size(radius * 0.08, OPEN_NAME_SIZES);
     let name = Rect::from_center_size(name_at, Vec2::new(radius, size + 4.0));
-    ui.put(
+    put(
+        ui,
         name,
-        Label::new(RichText::new(&node.name).strong().size(size))
-            .sense(Sense::click())
-            .selectable(false),
+        Label::new(
+            RichText::new(&node.name)
+                .strong()
+                .size(size)
+                .color(NAME_COLOR),
+        )
+        .sense(Sense::click())
+        .selectable(false),
     )
     .on_hover_text(hover_text(node, None))
 }
@@ -453,7 +550,7 @@ fn draw_node(
     camera: Camera,
     area: Rect,
     selected: bool,
-    incoming: usize,
+    busy: Busy,
 ) -> Option<Response> {
     let center = camera.to_screen(pos2(node.x, node.y), area);
     let radius = node.radius * camera.scale;
@@ -466,7 +563,7 @@ fn draw_node(
         return Some(circle.on_hover_text(&node.name));
     }
     let size = font_size(radius * 0.18, NAME_SIZES);
-    let name = draw_name(ui, node, bounds, size, incoming);
+    let name = draw_name(ui, node, bounds, size, busy);
     if let Some(detail) = node.detail.as_ref().filter(|_| radius > 40.0) {
         draw_detail(ui, detail, bounds, size);
     }
@@ -483,8 +580,8 @@ fn draw_circle(
     ui.painter_at(area).circle(
         bounds.center(),
         bounds.width() / 2.0,
-        colour(node, 1.0),
-        outline(selected, colour(node, 1.0)),
+        fill(1.0),
+        outline(node, selected),
     );
     ui.interact(
         bounds,
@@ -494,20 +591,15 @@ fn draw_circle(
 }
 
 /// The hover text sits on the name: on the bare circle it would become the circle's accessible name.
-fn draw_name(
-    ui: &mut Ui,
-    node: &NodeViewModel,
-    bounds: Rect,
-    size: f32,
-    incoming: usize,
-) -> Response {
-    ui.put(
+fn draw_name(ui: &mut Ui, node: &NodeViewModel, bounds: Rect, size: f32, busy: Busy) -> Response {
+    put(
+        ui,
         bounds,
-        Label::new(RichText::new(&node.name).size(size))
+        Label::new(RichText::new(&node.name).size(size).color(NAME_COLOR))
             .sense(Sense::click())
             .selectable(false),
     )
-    .on_hover_text(hover_text(node, Some(incoming)))
+    .on_hover_text(hover_text(node, Some(busy)))
 }
 
 /// Just below the name.
@@ -517,10 +609,20 @@ fn draw_detail(ui: &mut Ui, detail: &str, bounds: Rect, name_size: f32) {
         bounds.center() + Vec2::new(0.0, name_size + 2.0),
         Vec2::new(bounds.width(), detail_size + 2.0),
     );
-    ui.put(
+    put(
+        ui,
         below,
-        Label::new(RichText::new(detail).size(detail_size)).selectable(false),
+        Label::new(RichText::new(detail).size(detail_size).color(NAME_COLOR)).selectable(false),
     );
+}
+
+/// Like `ui.put`, but centred without stretching the words of a wrapped name across the line.
+fn put(ui: &mut Ui, rect: Rect, widget: impl Widget) -> Response {
+    let layout = Layout::centered_and_justified(Direction::TopDown).with_cross_justify(false);
+    ui.scope_builder(UiBuilder::new().max_rect(rect).layout(layout), |ui| {
+        ui.add(widget)
+    })
+    .inner
 }
 
 fn font_size(wanted: f32, (smallest, largest): (f32, f32)) -> f32 {
@@ -528,10 +630,13 @@ fn font_size(wanted: f32, (smallest, largest): (f32, f32)) -> f32 {
 }
 
 /// Why a node is red, or how busy it is.
-fn hover_text(node: &NodeViewModel, incoming: Option<usize>) -> String {
-    match (&node.error, incoming) {
+fn hover_text(node: &NodeViewModel, busy: Option<Busy>) -> String {
+    match (&node.error, busy) {
         (Some(error), _) => error.clone(),
-        (None, Some(incoming)) => format!("{} incoming dependencies", incoming),
+        (None, Some(busy)) => format!(
+            "Dependencies:\n{} incoming\n{} outgoing",
+            busy.incoming, busy.outgoing
+        ),
         (None, None) => node.detail.clone().unwrap_or_else(|| node.name.clone()),
     }
 }

@@ -2,7 +2,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use eframe::egui::{CentralPanel, Panel, Ui, ViewportCommand};
+use eframe::egui::{CentralPanel, Frame, Margin, Panel, Ui, ViewportCommand};
 use use_cases::{
     ChooseEditorUseCase, Editor, EditorSettings, ExportGraphUseCase, Graph, NodeId,
     OpenEditorUseCase, ProgramLauncher, Repository,
@@ -91,6 +91,7 @@ impl eframe::App for MainWindow {
             self.choose(editor);
         }
         let graph_actions = CentralPanel::default()
+            .frame(Frame::NONE)
             .show(ui, |ui| self.show_graph(ui))
             .inner;
         graph_actions
@@ -137,6 +138,7 @@ impl MainWindow {
             commits: self.comparison.commits(),
         };
         Panel::top("top bar")
+            .frame(Frame::side_top_panel(ui.style()).inner_margin(Margin::symmetric(12, 8)))
             .show(ui, |ui| self.top_bar.show(ui, &path, &status, state))
             .inner
     }
@@ -381,7 +383,8 @@ mod tests {
 
     fn harness(window: MainWindow) -> Harness<'static, MainWindow> {
         let mut harness = Harness::builder()
-            .with_size(eframe::egui::vec2(1000.0, 700.0))
+            // narrow enough that a top-level node of two stays closed on the whole graph
+            .with_size(eframe::egui::vec2(960.0, 700.0))
             .build_eframe(|_cc| window);
         harness.run_steps(2);
         harness

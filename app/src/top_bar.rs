@@ -1,4 +1,4 @@
-use eframe::egui::{Button, ComboBox, TextEdit, Ui};
+use eframe::egui::{Button, ComboBox, TextEdit, Ui, Vec2};
 use use_cases::{Commit, NodeId, ReferenceCommit};
 
 #[derive(Debug, PartialEq)]
@@ -63,6 +63,8 @@ impl TopBar {
         state: State<'_>,
     ) -> Vec<TopBarAction> {
         let mut actions = Vec::new();
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
         ui.horizontal(|ui| show_path(ui, path, &mut actions));
         ui.horizontal(|ui| {
             actions.extend(self.show_reference_commit(ui, state.commits));
