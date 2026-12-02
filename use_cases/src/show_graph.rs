@@ -3,14 +3,11 @@ use std::rc::Rc;
 
 use crate::connected_order::connected_order;
 use crate::{
-    DependencyCount, DependencyViewModel, Diff, Graph, GraphLayout, GraphViewModel, Node, NodeId,
-    NodeViewModel,
+    DependencyCount, DependencyViewModel, Diff, Graph, GraphLayout, GraphViewModel, Highlight,
+    Node, NodeId, NodeViewModel,
 };
 
 const NODE_RADIUS: f32 = 50.0;
-const NORMAL_COLOR: [u8; 3] = [40, 90, 60];
-const CHANGED_COLOR: [u8; 3] = [200, 120, 20];
-const ERROR_COLOR: [u8; 3] = [200, 40, 40];
 
 /// The whole graph laid out, children inside their parent and nodes that depend
 /// on each other side by side; changed nodes highlighted; top-level nodes with
@@ -143,7 +140,7 @@ fn node_view_model(node: &Node, changed: bool, shown: &[bool]) -> NodeViewModel 
             .location
             .as_ref()
             .map(|location| format!("{}:{}", location.file, location.line)),
-        color: color_of(node, changed),
+        highlight: highlight_of(node, changed),
         error: node.error.clone(),
         children: node
             .children
@@ -156,11 +153,11 @@ fn node_view_model(node: &Node, changed: bool, shown: &[bool]) -> NodeViewModel 
     }
 }
 
-fn color_of(node: &Node, changed: bool) -> [u8; 3] {
+fn highlight_of(node: &Node, changed: bool) -> Highlight {
     match (&node.error, changed) {
-        (Some(_), _) => ERROR_COLOR,
-        (None, true) => CHANGED_COLOR,
-        (None, false) => NORMAL_COLOR,
+        (Some(_), _) => Highlight::Error,
+        (None, true) => Highlight::Changed,
+        (None, false) => Highlight::None,
     }
 }
 
@@ -274,7 +271,20 @@ mod tests {
         let nodes = use_case().handle(&graph(), &diff, None).nodes;
 
         assert!(nodes[0].changed && nodes[2].changed);
-        assert_eq!(nodes[0].color, CHANGED_COLOR);
+        assert_eq!(nodes[0].highlight, Highlight::Changed);
         assert!(!nodes[1].changed);
+    }
+
+    #[test]
+    fn an_error_outweighs_a_change_in_the_highlight() {
+        let mut graph = graph();
+        graph.nodes[2].error = Some("could not parse".to_string());
+        let diff = Diff::parse(
+            "diff --git a/shop/Cart.cs b/shop/Cart.cs\n+++ b/shop/Cart.cs\n@@ -2 +2 @@\n-a\n+b\n",
+        );
+
+        let nodes = use_case().handle(&graph, &diff, None).nodes;
+
+        assert_eq!(nodes[2].highlight, Highlight::Error);
     }
 }

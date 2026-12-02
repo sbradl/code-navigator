@@ -2,12 +2,15 @@ use eframe::egui::{
     Align2, Color32, FontId, Label, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
     Ui, Vec2, pos2,
 };
-use use_cases::{DependencyViewModel, GraphViewModel, NodeId, NodeViewModel};
+use use_cases::{DependencyViewModel, GraphViewModel, Highlight, NodeId, NodeViewModel};
 
 const LINE_COLOR: Color32 = Color32::from_gray(140);
 /// Lines that do not touch the selection, while there is one.
 const FADED_LINE_COLOR: Color32 = Color32::from_rgba_premultiplied(30, 30, 30, 30);
 const SELECTION_COLOR: Color32 = Color32::from_rgb(240, 220, 80);
+const NORMAL_COLOR: [u8; 3] = [40, 90, 60];
+const CHANGED_COLOR: [u8; 3] = [200, 120, 20];
+const ERROR_COLOR: [u8; 3] = [200, 40, 40];
 const ARROW_LENGTH: f32 = 10.0;
 /// On screen, a node opens to show its children between these radii, fading from filled to outlined.
 const OPEN_START: f32 = 180.0;
@@ -402,7 +405,11 @@ fn circle(node: &NodeViewModel) -> Rect {
 }
 
 fn colour(node: &NodeViewModel, alpha: f32) -> Color32 {
-    let [red, green, blue] = node.color;
+    let [red, green, blue] = match node.highlight {
+        Highlight::None => NORMAL_COLOR,
+        Highlight::Changed => CHANGED_COLOR,
+        Highlight::Error => ERROR_COLOR,
+    };
     Color32::from_rgba_unmultiplied(red, green, blue, (alpha * 255.0) as u8)
 }
 
@@ -598,7 +605,6 @@ mod tests {
             name: name.to_string(),
             x,
             radius,
-            color: [40, 90, 60],
             ..NodeViewModel::default()
         }
     }

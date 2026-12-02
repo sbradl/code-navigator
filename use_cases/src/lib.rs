@@ -41,7 +41,7 @@ pub use file_tree::{Directory, File};
 pub use find_changes::FindChangesUseCase;
 pub use graph::Graph;
 pub use graph_layout::GraphLayout;
-pub use graph_view_model::{DependencyViewModel, GraphViewModel, NodeViewModel};
+pub use graph_view_model::{DependencyViewModel, GraphViewModel, Highlight, NodeViewModel};
 pub use node::{Node, NodeId, SourceLocation};
 pub use open_editor::OpenEditorUseCase;
 pub use ports::{DiffSource, EditorSettings, ProgramLauncher};

@@ -17,11 +17,19 @@ pub struct NodeViewModel {
     pub x: f32,
     pub y: f32,
     pub radius: f32,
-    /// red, green, blue
-    pub color: [u8; 3],
+    pub highlight: Highlight,
     pub error: Option<String>,
     pub children: Vec<NodeId>,
     pub changed: bool,
+}
+
+/// Why a node is highlighted; an error outweighs a change.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub enum Highlight {
+    #[default]
+    None,
+    Changed,
+    Error,
 }
 
 /// A line from one shown node to another, by node id.
