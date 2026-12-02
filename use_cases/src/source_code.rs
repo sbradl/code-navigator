@@ -8,8 +8,8 @@ pub(crate) struct Declaration {
     pub name: String,
     /// A class, struct, interface, enum or type alias; otherwise a function or method.
     pub is_type: bool,
-    /// A Rust `impl` block: its methods belong to the type it names.
-    pub is_impl: bool,
+    /// The parser's name for the syntax, like `impl_item`.
+    pub kind: String,
     pub line: usize,
     pub last_line: usize,
     pub members: Vec<Declaration>,
@@ -28,6 +28,8 @@ pub(crate) struct Language {
     call: &'static str,
     /// Managed C++ only parses after its keywords are made plain C++.
     is_cpp: bool,
+    /// A rule of the language applied to all declarations of a file.
+    after_parsing: fn(Vec<Declaration>) -> Vec<Declaration>,
 }
 
 impl Language {
@@ -58,6 +60,7 @@ impl Language {
             functions: &[],
             call: "invocation_expression",
             is_cpp: false,
+            after_parsing: unchanged,
         }
     }
 
@@ -79,6 +82,7 @@ impl Language {
             functions: &["function_declaration"],
             call: "call_expression",
             is_cpp: false,
+            after_parsing: unchanged,
         }
     }
 
@@ -90,10 +94,10 @@ impl Language {
             functions: &["function_definition"],
             call: "call_expression",
             is_cpp: true,
+            after_parsing: unchanged,
         }
     }
 
-    /// `impl Shop` hands its methods to `Shop`; see `with_impls_merged`.
     pub(crate) fn rust() -> Language {
         Language {
             grammar: tree_sitter_rust::LANGUAGE.into(),
@@ -109,6 +113,7 @@ impl Language {
             functions: &["function_item"],
             call: "call_expression",
             is_cpp: false,
+            after_parsing: with_impls_merged,
         }
     }
 
@@ -127,7 +132,7 @@ impl Language {
         };
         let mut found = Vec::new();
         self.find(tree.root_node(), &Code(&source), false, &mut found);
-        with_impls_merged(found)
+        (self.after_parsing)(found)
     }
 
     /// Types anywhere, and functions outside types.
@@ -152,7 +157,7 @@ impl Language {
         let mut declaration = Declaration {
             name: code.name_of(node)?,
             is_type: self.types.contains(&node.kind()),
-            is_impl: node.kind() == "impl_item",
+            kind: node.kind().to_string(),
             line: node.start_position().row + 1,
             last_line: node.end_position().row + 1,
             ..Declaration::default()
@@ -198,18 +203,22 @@ impl Language {
     }
 }
 
-/// Each impl block's members and names go to the type of the same name in the file.
+fn unchanged(declarations: Vec<Declaration>) -> Vec<Declaration> {
+    declarations
+}
+
+/// Rust: each impl block's members and names go to the type of the same name in the file.
 /// An impl of a type declared elsewhere stays a type node of its own, after the file's
 /// other declarations, and the impls of one such type share that node.
 fn with_impls_merged(mut declarations: Vec<Declaration>) -> Vec<Declaration> {
-    declarations.sort_by_key(|declaration| declaration.is_impl);
+    declarations.sort_by_key(Declaration::is_impl);
     let mut merged: Vec<Declaration> = Vec::new();
     for declaration in declarations {
         let same_type = merged
             .iter_mut()
             .find(|known| known.is_type && known.name == declaration.name);
         match same_type {
-            Some(same_type) if declaration.is_impl => same_type.absorb(declaration),
+            Some(same_type) if declaration.is_impl() => same_type.absorb(declaration),
             _ => merged.push(declaration),
         }
     }
@@ -217,6 +226,10 @@ fn with_impls_merged(mut declarations: Vec<Declaration>) -> Vec<Declaration> {
 }
 
 impl Declaration {
+    fn is_impl(&self) -> bool {
+        self.kind == "impl_item"
+    }
+
     fn absorb(&mut self, impl_block: Declaration) {
         self.members.extend(impl_block.members);
         self.used_names.extend(impl_block.used_names);
