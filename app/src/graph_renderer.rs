@@ -380,7 +380,11 @@ impl GraphRenderer {
     }
 
     /// The smallest shown node under the pointer.
+    /// Over the graph only: a node reaching under the top bar or the diff panel is not hovered there.
     fn hovered(&self, ui: &Ui, frame: &Frame, camera: Camera, area: Rect) -> Option<NodeId> {
+        if !ui.rect_contains_pointer(area) {
+            return None;
+        }
         let pointer = ui.input(|input| input.pointer.hover_pos())?;
         let radius = |node: &&NodeId| self.view_model.nodes[**node].radius;
         frame
