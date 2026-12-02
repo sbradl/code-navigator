@@ -262,6 +262,16 @@ deleted file mode 100644
     }
 
     #[test]
+    fn an_added_file_parses_as_changed_on_every_line() {
+        let diff = Diff::parse(
+            "diff --git a/src/new.rs b/src/new.rs\nnew file\n--- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1,2 @@\n+fn a() {}\n+fn b() {}\n",
+        );
+
+        assert_eq!(diff.files[0].file, "src/new.rs");
+        assert_eq!(diff.files[0].hunks[0].changed, vec![(1, 2)]);
+    }
+
+    #[test]
     fn text_for_no_nodes_is_the_whole_diff() {
         assert_eq!(
             Diff::parse(UNIFIED).text_for(&Graph::default(), &[]),
