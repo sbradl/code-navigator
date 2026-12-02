@@ -11,7 +11,7 @@
 | highlight | Visually marking nodes. There can be different reasons why a node is highlighted. | |
 | reference commit | The commit the diff compares against: the last commit, the state of the last push, or a specific commit. The developer chooses it. | pending, chosen commit |
 | diff | The changes compared to the reference commit. | |
-| follow changes | A mode: the graph shows only the changed nodes and zooms smoothly to keep them all in view whenever the diff changes. In between, the developer zooms freely. | |
+| follow changes | A mode: the graph shows only the changed nodes and zooms smoothly to keep them all in view whenever the diff changes. In between, the developer zooms freely. On from the start; with nothing changed, the whole graph shows. | |
 | source location | Filename, class name, method name and line number. | exact spot, location, line (in code) |
 | agent | An AI agent. | |
 | developer | The person using the app. | user, code reviewer |

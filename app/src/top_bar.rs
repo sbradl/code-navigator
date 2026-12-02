@@ -1,6 +1,6 @@
 use eframe::egui::{
-    Button, ComboBox, Key, PopupCloseBehavior, ScrollArea, TextEdit, Ui, Vec2, WidgetInfo,
-    accesskit::Role,
+    Align, Button, ComboBox, Key, Layout, Painter, PopupCloseBehavior, Pos2, Response, ScrollArea,
+    Sense, Shape, Stroke, TextEdit, Ui, Vec2, WidgetInfo, accesskit::Role,
 };
 use use_cases::{Commit, NodeId, ReferenceCommit};
 
@@ -9,12 +9,12 @@ pub enum TopBarAction {
     /// Move the view onto the node, or onto the whole graph.
     ZoomTo(Option<NodeId>),
     Compare(ReferenceCommit),
+    /// The diff of the selected nodes.
     ShowDiff,
-    HideDiff,
     /// End a restriction to some nodes.
     ShowAll,
-    ChooseEditor,
-    ExportGraph,
+    /// Opens the editor settings, their top right corner at the point given: below the cog.
+    ChooseEditor(Pos2),
     /// Show only the changed nodes and keep them in view, or stop.
     FollowChanges(bool),
 }
@@ -27,7 +27,6 @@ pub struct State<'a> {
     pub commits: &'a [Commit],
     pub restricted: bool,
     pub following_changes: bool,
-    pub diff_shown: bool,
     /// How long each step of the last scan and layout took, shown on hovering the status.
     pub timings: &'a str,
     /// What the developer is waiting for, shown with a spinner.
@@ -61,12 +60,26 @@ impl TopBar {
         ui.horizontal(|ui| {
             actions.extend(self.show_reference_commit(ui, state.commits));
             actions.extend(show_follow_changes(ui, state.following_changes));
+            if ui
+                .button("Zoom to fit")
+                .on_hover_text("Zooms out until the whole graph fits the window")
+                .clicked()
+            {
+                actions.push(TopBarAction::ZoomTo(None));
+            }
             actions.extend(show_buttons(ui, state));
             if let Some(busy) = state.busy {
                 ui.spinner();
                 ui.label(busy);
             }
             ui.label(status).on_hover_text(state.timings);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let cog = cog_button(ui);
+                if cog.clicked() {
+                    let below = cog.rect.right_bottom() + Vec2::new(0.0, 6.0);
+                    actions.push(TopBarAction::ChooseEditor(below));
+                }
+            });
         });
         actions
     }
@@ -161,6 +174,33 @@ impl TopBar {
     }
 }
 
+/// A button with a drawn cog: the bundled fonts have no cog glyph on every platform.
+fn cog_button(ui: &mut Ui) -> Response {
+    let size = Vec2::splat(ui.spacing().interact_size.y);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Editor..."));
+    let visuals = ui.style().interact(&response);
+    let painter = ui.painter();
+    painter.rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+    draw_cog(painter, rect.center(), size.y * 0.36, visuals.fg_stroke);
+    response.on_hover_text("Editor settings")
+}
+
+/// Eight teeth around a ring with a hole.
+fn draw_cog(painter: &Painter, center: Pos2, radius: f32, stroke: Stroke) {
+    let teeth = 8;
+    let outline: Vec<Pos2> = (0..teeth * 4)
+        .map(|corner| {
+            let angle = corner as f32 / (teeth * 4) as f32 * std::f32::consts::TAU;
+            let tip = matches!(corner % 4, 1 | 2);
+            let reach = if tip { radius } else { radius * 0.72 };
+            center + Vec2::angled(angle) * reach
+        })
+        .collect();
+    painter.add(Shape::closed_line(outline, stroke));
+    painter.circle_stroke(center, radius * 0.3, stroke);
+}
+
 fn show_follow_changes(ui: &mut Ui, following: bool) -> Option<TopBarAction> {
     ui.selectable_label(following, "Follow changes")
         .on_hover_text("Shows only the changed nodes and keeps them in view as they change")
@@ -169,20 +209,14 @@ fn show_follow_changes(ui: &mut Ui, following: bool) -> Option<TopBarAction> {
 }
 
 fn show_buttons(ui: &mut Ui, state: State<'_>) -> Vec<TopBarAction> {
-    let diff_button = match (state.diff_shown, state.selected) {
-        (true, 0) => ("Hide diff".to_string(), TopBarAction::HideDiff),
-        (false, 0) => ("Show diff".to_string(), TopBarAction::ShowDiff),
-        (_, count) => (
-            format!("Show diff of {count} selected"),
-            TopBarAction::ShowDiff,
-        ),
-    };
-    let mut buttons = vec![diff_button];
+    let mut buttons = Vec::new();
+    if state.selected > 0 {
+        let label = format!("Show diff of {} selected", state.selected);
+        buttons.push((label, TopBarAction::ShowDiff));
+    }
     if state.restricted {
         buttons.push(("Show all nodes".to_string(), TopBarAction::ShowAll));
     }
-    buttons.push(("Editor...".to_string(), TopBarAction::ChooseEditor));
-    buttons.push(("Export graph...".to_string(), TopBarAction::ExportGraph));
     buttons
         .into_iter()
         .filter(|(label, _)| ui.button(label).clicked())

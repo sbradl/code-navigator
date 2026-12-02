@@ -5,6 +5,7 @@ const ADDED: Color32 = Color32::from_rgb(80, 180, 80);
 const REMOVED: Color32 = Color32::from_rgb(220, 80, 80);
 const HUNK: Color32 = Color32::from_rgb(90, 150, 230);
 const ALL_CHANGES: &str = "All changes";
+const TOGGLE_ROOM: f32 = 44.0;
 
 /// The live diff, narrowed to nodes and to a file or folder. Open from the start.
 pub struct DiffPanel {
@@ -107,6 +108,8 @@ fn show_lines(ui: &mut Ui, text: &str) {
     let row_height = ui.text_style_height(&TextStyle::Monospace);
     ScrollArea::both()
         .auto_shrink(false)
+        // the window's diff toggle sits in the bottom right corner
+        .max_height(ui.available_height() - TOGGLE_ROOM)
         .show_rows(ui, row_height, lines.len(), |ui, rows| {
             for line in &lines[rows] {
                 ui.label(coloured(line));

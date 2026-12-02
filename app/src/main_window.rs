@@ -2,7 +2,9 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use eframe::egui::{CentralPanel, Frame, Margin, Panel, Ui, ViewportCommand};
+use eframe::egui::{
+    Align2, Area, Button, CentralPanel, Frame, Id, Margin, Panel, Ui, Vec2, ViewportCommand,
+};
 use use_cases::{
     ChooseEditorUseCase, Editor, EditorSettings, ExportGraphUseCase, Graph, NodeId,
     OpenEditorUseCase, ProgramLauncher, Repository,
@@ -94,6 +96,7 @@ impl eframe::App for MainWindow {
             .frame(Frame::NONE)
             .show(ui, |ui| self.show_graph(ui))
             .inner;
+        self.show_diff_button(ui);
         graph_actions
             .into_iter()
             .for_each(|action| self.handle_graph(action));
@@ -133,7 +136,6 @@ impl MainWindow {
             selected: self.view.selected().len(),
             restricted: self.view.restricted(),
             following_changes: self.view.following_changes(),
-            diff_shown: self.diff_panel.open,
             timings: &timings,
             busy: busy.as_deref(),
             commits: self.comparison.commits(),
@@ -160,10 +162,8 @@ impl MainWindow {
             TopBarAction::ZoomTo(node) => self.view.zoom_to(node),
             TopBarAction::Compare(reference) => self.comparison.compare_with(reference),
             TopBarAction::ShowDiff => self.show_diff_of(self.view.selected().to_vec()),
-            TopBarAction::HideDiff => self.diff_panel.open = false,
             TopBarAction::ShowAll => self.view.restrict(None),
-            TopBarAction::ChooseEditor => self.editor_window.open(&self.editor),
-            TopBarAction::ExportGraph => self.export_graph(),
+            TopBarAction::ChooseEditor(below) => self.editor_window.open(&self.editor, below),
             TopBarAction::FollowChanges(following) => self.view.follow_changes(following),
         }
     }
@@ -178,6 +178,27 @@ impl MainWindow {
         Panel::right("diff")
             .default_size(width)
             .show(ui, |ui| diff_panel.show(ui, graph, diff));
+    }
+
+    /// Hides or shows the diff panel from the same spot, the bottom right corner;
+    /// shown again, the panel holds all changes.
+    fn show_diff_button(&mut self, ui: &Ui) {
+        let label = match self.diff_panel.open {
+            true => "Hide diff",
+            false => "Show diff",
+        };
+        let clicked = Area::new(Id::unique("diff toggle"))
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -12.0))
+            // one size for both labels, so the button stays put
+            .show(ui.ctx(), |ui| {
+                ui.add_sized([90.0, 24.0], Button::new(label)).clicked()
+            })
+            .inner;
+        match (clicked, self.diff_panel.open) {
+            (true, true) => self.diff_panel.open = false,
+            (true, false) => self.show_diff_of(Vec::new()),
+            _ => {}
+        }
     }
 
     /// The dropdown shows the file or folder holding the nodes' code.
@@ -219,6 +240,7 @@ impl MainWindow {
             GraphAction::OpenEditor(node) => self.open_editor_at(node),
             GraphAction::ShowDiff(node) => self.show_diff_of(vec![node]),
             GraphAction::RestrictTo(node) => self.view.restrict_to(node),
+            GraphAction::ExportGraph => self.export_graph(),
         }
     }
 
@@ -521,10 +543,25 @@ mod tests {
     }
 
     #[test]
+    fn zoom_to_fit_fills_the_window_with_the_graph_shown() {
+        let (mut harness, _world) = following_changes();
+        zoom_far_out(&mut harness);
+        assert!(harness.query_by_label("Cart.cs").is_none());
+
+        harness.get_by_label("Zoom to fit").click();
+        harness.run_steps(60);
+
+        // following, the graph shown is shop alone, large enough to open
+        assert!(harness.query_by_label("Cart.cs").is_some());
+    }
+
+    #[test]
     fn export_graph_saves_the_graph_as_json() {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         let mut harness = harness(window);
 
+        harness.get_by_label("Graph").click_secondary();
+        harness.run_steps(2);
         harness.get_by_label("Export graph...").click();
         harness.run_steps(2);
 
@@ -591,7 +628,7 @@ mod tests {
         assert_eq!(world.scans.get(), 1);
     }
 
-    /// Following the changes of `CHANGE`, which touches Cart.cs in shop.
+    /// Following the changes of `CHANGE`, which touches Cart.cs in shop: on from the start.
     fn following_changes() -> (Harness<'static, MainWindow>, World) {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world
@@ -602,7 +639,6 @@ mod tests {
             ))
             .unwrap();
         let mut harness = harness(window);
-        harness.get_by_label("Follow changes").click();
         // the view glides there over several frames
         harness.run_steps(60);
         (harness, world)
@@ -646,6 +682,20 @@ mod tests {
         harness.run_steps(60);
 
         assert!(harness.query_by_label("Cart.cs").is_some());
+    }
+
+    #[test]
+    fn with_nothing_changed_following_shows_all_nodes() {
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
+        world
+            .diffs
+            .send(diff_result(ReferenceCommit::LastCommit, Diff::default()))
+            .unwrap();
+        let mut harness = harness(window);
+        harness.run_steps(2);
+
+        assert!(harness.query_by_label("billing").is_some());
+        assert!(harness.query_by_label("shop").is_some());
     }
 
     #[test]
@@ -765,6 +815,29 @@ mod tests {
     }
 
     #[test]
+    fn hiding_the_diff_leaves_a_button_that_shows_it_again() {
+        let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
+        world
+            .diffs
+            .send(diff_result(
+                ReferenceCommit::LastCommit,
+                Diff::parse(CHANGE),
+            ))
+            .unwrap();
+        let mut harness = harness(window);
+        assert!(harness.query_by_label("Show diff").is_none());
+
+        harness.get_by_label("Hide diff").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("+new").is_none());
+        harness.get_by_label("Show diff").click();
+        harness.run_steps(2);
+
+        assert!(harness.query_by_label("+new").is_some());
+        assert!(harness.query_by_label("Hide diff").is_some());
+    }
+
+    #[test]
     fn show_diff_of_a_node_chooses_its_file_in_the_dropdown() {
         let (window, world) = window(|| Some(Ok((shop(), ScanReport::default()))));
         world
@@ -775,9 +848,7 @@ mod tests {
             ))
             .unwrap();
         let mut harness = harness(window);
-        harness.get_by_label("shop").click_secondary();
-        harness.run_steps(2);
-        harness.get_by_label("Zoom to").click();
+        // following the changes, the view glides onto them
         harness.run_steps(60);
 
         harness.get_by_label("Cart.cs").click_secondary();

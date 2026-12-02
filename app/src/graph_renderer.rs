@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use eframe::egui::{
     Color32, Direction, FontId, Label, Layout, Mesh, Painter, Pos2, Rect, Response, RichText,
-    Sense, Shape, Stroke, StrokeKind, Tooltip, Ui, UiBuilder, Vec2, Widget, pos2,
+    Sense, Shape, Stroke, StrokeKind, Tooltip, Ui, UiBuilder, Vec2, Widget, WidgetInfo,
+    accesskit::Role, pos2,
 };
 use use_cases::{DependencyViewModel, GraphViewModel, Highlight, NodeId, NodeViewModel};
 
@@ -50,6 +51,7 @@ pub enum GraphAction {
     RestrictTo(NodeId),
     OpenEditor(NodeId),
     ShowDiff(NodeId),
+    ExportGraph,
 }
 
 /// Shows the whole graph with seamless zoom: the mouse wheel zooms around the
@@ -169,9 +171,7 @@ impl GraphRenderer {
         self.location = self.location_at(&frame, camera, area);
         let focus = self.focus(ui, &frame, camera, area, selected);
         let mut actions = self.draw(ui, &frame, camera, area, selected, &focus);
-        if background.clicked() {
-            actions.push(GraphAction::ClearSelection);
-        }
+        actions.extend(background_actions(&background));
         actions
     }
 
@@ -770,6 +770,21 @@ fn hover_text(node: &NodeViewModel, busy: Option<Busy>) -> String {
         ),
         (None, None) => node.detail.clone().unwrap_or_else(|| node.name.clone()),
     }
+}
+
+/// A click clears the selection; the right-click menu exports the graph.
+fn background_actions(background: &Response) -> Vec<GraphAction> {
+    let mut actions = Vec::new();
+    if background.clicked() {
+        actions.push(GraphAction::ClearSelection);
+    }
+    background.widget_info(|| WidgetInfo::labeled(Role::Canvas, true, "Graph"));
+    background.context_menu(|ui| {
+        if ui.button("Export graph...").clicked() {
+            actions.push(GraphAction::ExportGraph);
+        }
+    });
+    actions
 }
 
 /// A click selects, a click with Ctrl adds to the selection; the right-click menu offers more.

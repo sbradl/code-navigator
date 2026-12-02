@@ -25,7 +25,7 @@ impl Default for GraphView {
         Self {
             selected: Vec::new(),
             restriction: None,
-            following_changes: false,
+            following_changes: true,
             renderer: None,
             outdated: true,
             layout_took: Duration::ZERO,
@@ -51,7 +51,9 @@ impl GraphView {
         let nothing_changed = Diff::default();
         let diff = diff.unwrap_or(&nothing_changed);
         let started = Instant::now();
-        let restriction = match self.following_changes {
+        // with nothing changed, following shows the whole graph rather than none of it
+        let anything_changed = || graph.changed(diff).iter().any(|changed| *changed);
+        let restriction = match self.following_changes && anything_changed() {
             true => Some(&[][..]),
             false => self.restriction.as_deref(),
         };
