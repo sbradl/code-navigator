@@ -1,0 +1,35 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            built: target/release/app
+            binary: code-navigator
+            artifact: code-navigator-linux
+          - os: windows-latest
+            built: target/release/app.exe
+            binary: code-navigator.exe
+            artifact: code-navigator-windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build packages for eframe
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
+      - run: cargo build --release --locked -p app
+      - name: Name the binary
+        shell: bash
+        run: mkdir dist && cp ${{ matrix.built }} dist/${{ matrix.binary }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.binary }}
