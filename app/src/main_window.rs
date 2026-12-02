@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{CentralPanel, Panel, Ui, ViewportCommand};
 use use_cases::{
     ChooseEditorUseCase, Commit, CommitHistory, Diff, Editor, EditorSettings, ExportGraphUseCase,
-    Graph, ListRecentCommitsUseCase, OpenEditorUseCase, ProgramLauncher, ReferenceCommit,
+    Graph, ListRecentCommitsUseCase, NodeId, OpenEditorUseCase, ProgramLauncher, ReferenceCommit,
     Repository, RingLayout, ScanReport, ShowGraphUseCase,
 };
 
@@ -48,9 +48,9 @@ pub struct MainWindow {
     reference: ReferenceCommit,
     /// The reference commit chosen, until its diff arrives.
     comparing: Option<ReferenceCommit>,
-    selected: Vec<usize>,
+    selected: Vec<NodeId>,
     /// The nodes shown besides the changed ones; `None` shows all.
-    restriction: Option<Vec<usize>>,
+    restriction: Option<Vec<NodeId>>,
     renderer: Option<GraphRenderer>,
     /// The graph, diff or restriction changed since the renderer last got a view model.
     outdated: bool,
@@ -166,7 +166,7 @@ impl MainWindow {
     /// Selection, restriction and diff filter stay on the nodes of the same names.
     fn replace_graph(&mut self, graph: Graph) {
         if let GraphState::Done(old) = &self.graph {
-            let same = |nodes: &[usize]| same_nodes(old, &graph, nodes);
+            let same = |nodes: &[NodeId]| same_nodes(old, &graph, nodes);
             self.selected = same_nodes(old, &graph, &self.selected);
             self.restriction = self.restriction.as_deref().map(same);
             self.diff_panel.renumber(same);
@@ -225,7 +225,7 @@ impl MainWindow {
     }
 
     /// Where the middle of the view is.
-    fn zoom_path(&self) -> Vec<(usize, String)> {
+    fn zoom_path(&self) -> Vec<(NodeId, String)> {
         match (&self.graph, &self.renderer) {
             (GraphState::Done(graph), Some(renderer)) => renderer
                 .location()
@@ -300,7 +300,7 @@ impl MainWindow {
     }
 
     /// The dropdown shows the file or folder holding the nodes' code.
-    fn show_diff_of(&mut self, nodes: Vec<usize>) {
+    fn show_diff_of(&mut self, nodes: Vec<NodeId>) {
         let path = match &self.graph {
             GraphState::Done(graph) if !nodes.is_empty() => graph.shared_path(&nodes),
             _ => None,
@@ -338,7 +338,7 @@ impl MainWindow {
             }
         }
         let show_graph = &self.show_graph;
-        let dependencies = |shown: &[usize]| show_graph.dependencies(graph, shown);
+        let dependencies = |shown: &[NodeId]| show_graph.dependencies(graph, shown);
         match &mut self.renderer {
             Some(renderer) => renderer.show(ui, &self.selected, &dependencies),
             None => Vec::new(),
@@ -364,25 +364,25 @@ impl MainWindow {
     }
 
     /// The node, and the selected nodes when it is one of them.
-    fn with_selected(&self, node: usize) -> Vec<usize> {
+    fn with_selected(&self, node: NodeId) -> Vec<NodeId> {
         match self.selected.contains(&node) {
             true => self.selected.clone(),
             false => vec![node],
         }
     }
 
-    fn restrict(&mut self, nodes: Option<Vec<usize>>) {
+    fn restrict(&mut self, nodes: Option<Vec<NodeId>>) {
         self.restriction = nodes;
         self.outdated = true;
     }
 
-    fn zoom_to(&mut self, node: Option<usize>) {
+    fn zoom_to(&mut self, node: Option<NodeId>) {
         if let Some(renderer) = &mut self.renderer {
             renderer.zoom_to(node);
         }
     }
 
-    fn open_editor_at(&mut self, node: usize) {
+    fn open_editor_at(&mut self, node: NodeId) {
         let GraphState::Done(graph) = &self.graph else {
             return;
         };
@@ -396,7 +396,7 @@ impl MainWindow {
 }
 
 /// The nodes of `new` with the names of `nodes` in `old`.
-fn same_nodes(old: &Graph, new: &Graph, nodes: &[usize]) -> Vec<usize> {
+fn same_nodes(old: &Graph, new: &Graph, nodes: &[NodeId]) -> Vec<NodeId> {
     nodes
         .iter()
         .filter_map(|node| new.node_named(&old.names_to(*node)))
@@ -411,7 +411,7 @@ fn reference_name(reference: &ReferenceCommit) -> String {
     }
 }
 
-fn toggle(selected: &mut Vec<usize>, node: usize) {
+fn toggle(selected: &mut Vec<NodeId>, node: NodeId) {
     match selected.iter().position(|known| *known == node) {
         Some(index) => {
             selected.remove(index);
@@ -547,15 +547,15 @@ mod tests {
     /// shop > Cart.cs > Cart, and billing; shop depends on billing.
     fn shop() -> Graph {
         let node = |id: usize, name: &str| Node {
-            id,
+            id: NodeId(id),
             name: name.to_string(),
             ..Node::default()
         };
         let mut graph = Graph {
             nodes: vec![node(0, "shop"), node(1, "billing"), node(2, "Cart.cs")],
         };
-        graph.nodes[0].children.push(2);
-        graph.nodes[2].parent = Some(0);
+        graph.nodes[0].children.push(NodeId(2));
+        graph.nodes[2].parent = Some(NodeId(0));
         graph.nodes[2].location = Some(SourceLocation {
             file: "shop/Cart.cs".to_string(),
             line: 1,

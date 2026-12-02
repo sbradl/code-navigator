@@ -32,7 +32,7 @@ mod visitor;
 
 pub use choose_editor::ChooseEditorUseCase;
 pub use commit::{Commit, CommitHistory, ListRecentCommitsUseCase};
-pub use dependency::Dependency;
+pub use dependency::{Dependency, DependencyCount};
 pub use diff::{Diff, FileDiff, Hunk};
 pub use dotnet_visitor::DotNetVisitor;
 pub use editor::{Editor, InvalidEditor};
@@ -42,7 +42,7 @@ pub use find_changes::FindChangesUseCase;
 pub use graph::Graph;
 pub use graph_layout::GraphLayout;
 pub use graph_view_model::{DependencyViewModel, GraphViewModel, NodeViewModel};
-pub use node::{Node, SourceLocation};
+pub use node::{Node, NodeId, SourceLocation};
 pub use open_editor::OpenEditorUseCase;
 pub use ports::{DiffSource, EditorSettings, ProgramLauncher};
 pub use reference_commit::{InvalidCommit, ReferenceCommit};

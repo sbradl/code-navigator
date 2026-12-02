@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::visitor::walk;
-use crate::{Directory, File, Visitor};
+use crate::{DependencyCount, Directory, File, NodeId, Visitor};
 
 #[derive(Clone)]
 pub struct StubDirectory {
@@ -106,7 +106,7 @@ pub fn names_of(graph: &crate::Graph) -> Vec<&str> {
     names_beneath(graph, None)
 }
 
-pub fn names_beneath(graph: &crate::Graph, node: Option<usize>) -> Vec<&str> {
+pub fn names_beneath(graph: &crate::Graph, node: Option<NodeId>) -> Vec<&str> {
     graph
         .children_of(node)
         .into_iter()
@@ -114,7 +114,11 @@ pub fn names_beneath(graph: &crate::Graph, node: Option<usize>) -> Vec<&str> {
         .collect()
 }
 
-/// The dependencies between the top-level nodes, as (from, to, count) positions among them.
-pub fn top_level_dependencies(graph: &crate::Graph) -> Vec<(usize, usize, usize)> {
+/// The dependencies between the top-level nodes, from and to positions among them.
+pub fn top_level_dependencies(graph: &crate::Graph) -> Vec<DependencyCount<usize>> {
     graph.dependencies_between(&graph.children_of(None))
+}
+
+pub fn counted<End>(from: End, to: End, count: usize) -> DependencyCount<End> {
+    DependencyCount { from, to, count }
 }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::graph_builder::GraphBuilder;
 use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
 use crate::visitor::{folder_name, follow, split_extension};
-use crate::{File, Graph, Visitor};
+use crate::{File, Graph, NodeId, Visitor};
 
 /// MSBuild projects: C#, F#, Visual Basic, and C++, managed or native.
 const PROJECT_EXTENSIONS: [&str; 4] = ["csproj", "fsproj", "vbproj", "vcxproj"];
@@ -109,7 +109,7 @@ impl DotNetVisitor {
     }
 
     /// The solution node of each project path the solutions list; the first solution wins.
-    fn add_solution_nodes(&mut self) -> HashMap<String, usize> {
+    fn add_solution_nodes(&mut self) -> HashMap<String, NodeId> {
         let mut solution_of = HashMap::new();
         for solution in std::mem::take(&mut self.solutions) {
             let node = self.builder.add_node(solution.name);
@@ -124,7 +124,7 @@ impl DotNetVisitor {
         &mut self,
         project: Project,
         references: Vec<usize>,
-        solution_of: &HashMap<String, usize>,
+        solution_of: &HashMap<String, NodeId>,
     ) -> Owner {
         let node = match solution_of.get(&project.path) {
             Some(solution) => self.builder.add_child(*solution, project.name),
@@ -211,7 +211,7 @@ fn xml_paths(content: &str, element: &str, attribute: &str) -> io::Result<Vec<St
 mod tests {
     use super::*;
     use crate::test_tree::{
-        StubDirectory, names_beneath, names_of, top_level_dependencies, walked_graph,
+        StubDirectory, counted, names_beneath, names_of, top_level_dependencies, walked_graph,
     };
 
     fn graph_of(root: &StubDirectory) -> Graph {
@@ -267,7 +267,10 @@ EndProject
         let graph = graph_of(&shop_with_solution("Shop.sln", SOLUTION));
 
         assert_eq!(names_of(&graph), vec!["Shop", "Tools"]);
-        assert_eq!(names_beneath(&graph, Some(0)), vec!["Billing", "Interop"]);
+        assert_eq!(
+            names_beneath(&graph, Some(NodeId(0))),
+            vec!["Billing", "Interop"]
+        );
     }
 
     #[test]
@@ -283,7 +286,7 @@ EndProject
     fn a_project_reference_into_a_solution_depends_on_the_solution_ignoring_case() {
         let graph = graph_of(&shop_with_solution("Shop.sln", SOLUTION));
 
-        assert_eq!(top_level_dependencies(&graph), vec![(1, 0, 1)]);
+        assert_eq!(top_level_dependencies(&graph), vec![counted(1, 0, 1)]);
     }
 
     #[test]
@@ -295,7 +298,10 @@ EndProject
             ))
             .with_directory(StubDirectory::new("Core").with_file("Core.csproj", &project(&[])));
 
-        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(0, 1, 1)]);
+        assert_eq!(
+            top_level_dependencies(&graph_of(&root)),
+            vec![counted(0, 1, 1)]
+        );
     }
 
     #[test]
@@ -360,7 +366,7 @@ EndProject
         let graph = graph_of(&shop_with_code());
 
         // the project reference, the use of Invoice, and the call of Charge
-        assert_eq!(top_level_dependencies(&graph), vec![(0, 1, 3)]);
+        assert_eq!(top_level_dependencies(&graph), vec![counted(0, 1, 3)]);
     }
 
     #[test]
@@ -391,7 +397,7 @@ EndProject
             );
 
         let graph = graph_of(&root);
-        let files = graph.children_of(Some(0));
+        let files = graph.children_of(Some(NodeId(0)));
 
         assert_eq!(graph.dependencies_between(&files), vec![]);
     }
@@ -403,7 +409,7 @@ EndProject
             .with_file("cart.ts", "export class Cart { }\n");
 
         assert_eq!(
-            names_beneath(&graph_of(&root), Some(0)),
+            names_beneath(&graph_of(&root), Some(NodeId(0))),
             Vec::<String>::new()
         );
     }

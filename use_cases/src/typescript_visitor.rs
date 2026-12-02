@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::graph_builder::GraphBuilder;
 use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
 use crate::visitor::{folder_name, split_extension};
-use crate::{File, Graph, Visitor};
+use crate::{File, Graph, NodeId, Visitor};
 
 const DEPENDENCY_SECTIONS: [&str; 4] = [
     "dependencies",
@@ -90,7 +90,7 @@ impl TypeScriptVisitor {
     }
 
     /// A node for each package with workspaces.
-    fn add_workspace_nodes<'a>(&mut self, packages: &'a [Package]) -> Vec<(&'a Package, usize)> {
+    fn add_workspace_nodes<'a>(&mut self, packages: &'a [Package]) -> Vec<(&'a Package, NodeId)> {
         packages
             .iter()
             .filter(|package| !package.workspaces.is_empty())
@@ -103,7 +103,7 @@ impl TypeScriptVisitor {
         &mut self,
         package: &Package,
         references: Vec<usize>,
-        workspaces: &[(&Package, usize)],
+        workspaces: &[(&Package, NodeId)],
     ) -> Owner {
         let node = match workspace_of(package, workspaces) {
             Some(workspace) if package.workspaces.is_empty() => {
@@ -121,7 +121,7 @@ impl TypeScriptVisitor {
         }
     }
 
-    fn add_references(&mut self, package: &Package, node: usize) {
+    fn add_references(&mut self, package: &Package, node: NodeId) {
         self.builder.lead(package.name.clone(), node);
         for dependency in &package.dependencies {
             self.builder.refer(node, dependency.clone());
@@ -147,7 +147,7 @@ fn referenced_packages(packages: &[Package]) -> Vec<Vec<usize>> {
 }
 
 /// The node of the first workspace that is the package itself or matches it.
-fn workspace_of(package: &Package, workspaces: &[(&Package, usize)]) -> Option<usize> {
+fn workspace_of(package: &Package, workspaces: &[(&Package, NodeId)]) -> Option<NodeId> {
     workspaces
         .iter()
         .find(|(workspace, _)| is_member(package, workspace))
@@ -206,7 +206,7 @@ fn parse_json(content: &str) -> io::Result<Value> {
 mod tests {
     use super::*;
     use crate::test_tree::{
-        StubDirectory, names_beneath, names_of, top_level_dependencies, walked_graph,
+        StubDirectory, counted, names_beneath, names_of, top_level_dependencies, walked_graph,
     };
 
     fn graph_of(root: &StubDirectory) -> Graph {
@@ -253,7 +253,10 @@ mod tests {
             ))
             .with_directory(package("ui", "ui", ""));
 
-        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(0, 1, 1)]);
+        assert_eq!(
+            top_level_dependencies(&graph_of(&root)),
+            vec![counted(0, 1, 1)]
+        );
     }
 
     #[test]
@@ -277,10 +280,10 @@ mod tests {
 
         assert_eq!(names_of(&graph), vec!["shop", "billing"]);
         assert_eq!(
-            names_beneath(&graph, Some(0)),
+            names_beneath(&graph, Some(NodeId(0))),
             vec!["@shop/ui", "@shop/web"]
         );
-        assert_eq!(top_level_dependencies(&graph), vec![(0, 1, 1)]);
+        assert_eq!(top_level_dependencies(&graph), vec![counted(0, 1, 1)]);
     }
 
     #[test]
@@ -315,6 +318,6 @@ mod tests {
             vec!["cart.component.ts", "billing.service.ts"]
         );
         let files = graph.children_of(src);
-        assert_eq!(graph.dependencies_between(&files), vec![(0, 1, 2)]);
+        assert_eq!(graph.dependencies_between(&files), vec![counted(0, 1, 2)]);
     }
 }

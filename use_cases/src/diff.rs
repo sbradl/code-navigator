@@ -1,4 +1,4 @@
-use crate::Graph;
+use crate::{Graph, NodeId};
 
 /// The changes compared to the reference commit, read from a unified diff.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -90,7 +90,7 @@ impl Diff {
     }
 
     /// The diff as text, narrowed to the code of `nodes`; all of it when `nodes` is empty.
-    pub fn text_for(&self, graph: &Graph, nodes: &[usize]) -> String {
+    pub fn text_for(&self, graph: &Graph, nodes: &[NodeId]) -> String {
         let is_wanted = |file: &str, range| {
             nodes.is_empty()
                 || nodes

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::{DependencyCount, NodeId};
+
 /// Above this many siblings, ordering costs more than it helps; they keep their order.
 const MOST_ORDERED: usize = 2000;
 /// How fast a placed node's pull on the next ones fades.
@@ -7,11 +9,8 @@ const FADING: f32 = 0.5;
 
 /// `nodes` in an order where nodes depending on each other follow closely, so
 /// their lines stay short: the busiest node first, then always the node most
-/// tied to the nodes placed last. `dependencies` are (from, to, count) node ids.
-pub(crate) fn connected_order(
-    nodes: &[usize],
-    dependencies: &[(usize, usize, usize)],
-) -> Vec<usize> {
+/// tied to the nodes placed last.
+pub(crate) fn connected_order(nodes: &[NodeId], dependencies: &[DependencyCount]) -> Vec<NodeId> {
     if nodes.len() > MOST_ORDERED {
         return nodes.to_vec();
     }
@@ -36,17 +35,19 @@ pub(crate) fn connected_order(
 }
 
 /// Per position in `nodes`, the positions tied to it and how strongly, both ways.
-fn neighbors(nodes: &[usize], dependencies: &[(usize, usize, usize)]) -> Vec<Vec<(usize, f32)>> {
-    let position: HashMap<usize, usize> = nodes
+fn neighbors(nodes: &[NodeId], dependencies: &[DependencyCount]) -> Vec<Vec<(usize, f32)>> {
+    let position: HashMap<NodeId, usize> = nodes
         .iter()
         .enumerate()
-        .map(|(index, node)| (*node, index))
+        .map(|(position, node)| (*node, position))
         .collect();
     let mut neighbors = vec![Vec::new(); nodes.len()];
-    for (from, to, count) in dependencies {
-        if let (Some(from), Some(to)) = (position.get(from), position.get(to)) {
-            neighbors[*from].push((*to, *count as f32));
-            neighbors[*to].push((*from, *count as f32));
+    for dependency in dependencies {
+        let (from, to) = (position.get(&dependency.from), position.get(&dependency.to));
+        if let (Some(from), Some(to)) = (from, to) {
+            let weight = dependency.count as f32;
+            neighbors[*from].push((*to, weight));
+            neighbors[*to].push((*from, weight));
         }
     }
     neighbors
@@ -69,16 +70,31 @@ fn most_pulled(pull: &[f32], busyness: &[f32], placed: &[bool]) -> usize {
 mod tests {
     use super::*;
 
+    fn ids(ids: &[usize]) -> Vec<NodeId> {
+        ids.iter().copied().map(NodeId).collect()
+    }
+
+    fn count(from: usize, to: usize, count: usize) -> DependencyCount {
+        DependencyCount {
+            from: NodeId(from),
+            to: NodeId(to),
+            count,
+        }
+    }
+
     #[test]
     fn nodes_that_depend_on_each_other_follow_each_other() {
         // 10 and 12 are tied strongly, 11 and 13 weakly
-        let order = connected_order(&[10, 11, 12, 13], &[(10, 12, 5), (13, 11, 2)]);
+        let order = connected_order(
+            &ids(&[10, 11, 12, 13]),
+            &[count(10, 12, 5), count(13, 11, 2)],
+        );
 
-        assert_eq!(order, vec![10, 12, 11, 13]);
+        assert_eq!(order, ids(&[10, 12, 11, 13]));
     }
 
     #[test]
     fn nodes_without_dependencies_keep_their_order() {
-        assert_eq!(connected_order(&[3, 1, 2], &[]), vec![3, 1, 2]);
+        assert_eq!(connected_order(&ids(&[3, 1, 2]), &[]), ids(&[3, 1, 2]));
     }
 }

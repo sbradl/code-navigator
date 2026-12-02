@@ -1,10 +1,10 @@
 use eframe::egui::{Button, ComboBox, TextEdit, Ui};
-use use_cases::{Commit, ReferenceCommit};
+use use_cases::{Commit, NodeId, ReferenceCommit};
 
 #[derive(Debug, PartialEq)]
 pub enum TopBarAction {
     /// Move the view onto the node, or onto the whole graph.
-    ZoomTo(Option<usize>),
+    ZoomTo(Option<NodeId>),
     Compare(ReferenceCommit),
     ShowDiff,
     HideDiff,
@@ -58,7 +58,7 @@ impl TopBar {
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        path: &[(usize, String)],
+        path: &[(NodeId, String)],
         status: &str,
         state: State<'_>,
     ) -> Vec<TopBarAction> {
@@ -177,7 +177,7 @@ fn show_buttons(ui: &mut Ui, state: State<'_>) -> Vec<TopBarAction> {
         .collect()
 }
 
-fn show_path(ui: &mut Ui, path: &[(usize, String)], actions: &mut Vec<TopBarAction>) {
+fn show_path(ui: &mut Ui, path: &[(NodeId, String)], actions: &mut Vec<TopBarAction>) {
     if ui.link("All nodes").clicked() {
         actions.push(TopBarAction::ZoomTo(None));
     }

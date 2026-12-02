@@ -1,5 +1,5 @@
 use eframe::egui::{Color32, ComboBox, RichText, ScrollArea, TextStyle, Ui};
-use use_cases::{Diff, Graph};
+use use_cases::{Diff, Graph, NodeId};
 
 const ADDED: Color32 = Color32::from_rgb(80, 180, 80);
 const REMOVED: Color32 = Color32::from_rgb(220, 80, 80);
@@ -9,7 +9,7 @@ const ALL_CHANGES: &str = "All changes";
 /// The live diff, narrowed to nodes and to a file or folder. Open from the start.
 pub struct DiffPanel {
     pub open: bool,
-    nodes: Vec<usize>,
+    nodes: Vec<NodeId>,
     path: Option<String>,
     /// The text for the current diff and filters; `None` once either changed.
     text: Option<String>,
@@ -28,7 +28,7 @@ impl Default for DiffPanel {
 
 impl DiffPanel {
     /// Opens the panel on the changes of `nodes` in `path`; all changes when both are empty.
-    pub fn show_nodes(&mut self, nodes: Vec<usize>, path: Option<String>) {
+    pub fn show_nodes(&mut self, nodes: Vec<NodeId>, path: Option<String>) {
         self.open = true;
         self.nodes = nodes;
         self.path = path;
@@ -41,7 +41,7 @@ impl DiffPanel {
     }
 
     /// A new scan numbers the nodes anew.
-    pub fn renumber(&mut self, same: impl Fn(&[usize]) -> Vec<usize>) {
+    pub fn renumber(&mut self, same: impl Fn(&[NodeId]) -> Vec<NodeId>) {
         self.nodes = same(&self.nodes);
         self.refresh();
     }
@@ -90,7 +90,7 @@ impl DiffPanel {
     }
 }
 
-fn text_of(graph: &Graph, diff: &Diff, nodes: &[usize], path: Option<&str>) -> String {
+fn text_of(graph: &Graph, diff: &Diff, nodes: &[NodeId], path: Option<&str>) -> String {
     match path {
         Some(path) => diff.at(path).text_for(graph, nodes),
         None => diff.text_for(graph, nodes),

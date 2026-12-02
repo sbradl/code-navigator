@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::graph_builder::GraphBuilder;
 use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
 use crate::visitor::{folder_name, follow, split_extension};
-use crate::{File, Graph, Visitor};
+use crate::{File, Graph, NodeId, Visitor};
 
 const SOURCE_EXTENSIONS: [&str; 1] = ["rs"];
 
@@ -27,7 +27,7 @@ pub struct RustVisitor {
 /// A crate's folder and the folders of the crates it lists with a `path`,
 /// directly or through `workspace = true`.
 struct Crate {
-    node: usize,
+    node: NodeId,
     folder: Vec<String>,
     dependencies: Vec<Vec<String>>,
 }
@@ -35,7 +35,7 @@ struct Crate {
 /// The workspace the walk is inside of.
 struct Workspace {
     folder: Vec<String>,
-    node: usize,
+    node: NodeId,
     members: Vec<String>,
     /// The paths in `[workspace.dependencies]`, by crate name.
     paths: HashMap<String, Vec<String>>,
@@ -119,7 +119,7 @@ impl RustVisitor {
     }
 
     /// The crate in the folder `folder_path` leads to is the code of `node`.
-    fn add_crate(&mut self, folder_path: &[String], manifest: &toml::Table, node: usize) {
+    fn add_crate(&mut self, folder_path: &[String], manifest: &toml::Table, node: NodeId) {
         self.builder.set_folder(node, relative(folder_path));
         self.builder.lead(folder_path.join("/"), node);
         let dependencies: Vec<Vec<String>> = dependencies(manifest)
@@ -164,7 +164,7 @@ impl RustVisitor {
     }
 
     /// The node of the workspace the crate in `folder_path` is a member of.
-    fn workspace_holding(&self, folder_path: &[String]) -> Option<usize> {
+    fn workspace_holding(&self, folder_path: &[String]) -> Option<NodeId> {
         let workspace = self.workspace.as_ref()?;
         let path_in_workspace = folder_path[workspace.folder.len()..].join("/");
         let is_member = workspace
@@ -289,7 +289,7 @@ fn parse_manifest(content: &str) -> io::Result<toml::Table> {
 mod tests {
     use super::*;
     use crate::test_tree::{
-        StubDirectory, names_beneath, names_of, top_level_dependencies, walked_graph,
+        StubDirectory, counted, names_beneath, names_of, top_level_dependencies, walked_graph,
     };
 
     fn graph_of(root: &StubDirectory) -> Graph {
@@ -334,7 +334,7 @@ mod tests {
         let graph = graph_of(&root);
 
         assert_eq!(names_of(&graph), vec!["shop"]);
-        assert_eq!(names_beneath(&graph, Some(0)), vec!["shop-api"]);
+        assert_eq!(names_beneath(&graph, Some(NodeId(0))), vec!["shop-api"]);
     }
 
     #[test]
@@ -353,9 +353,9 @@ mod tests {
             .with_directory(package("cli", "tools-cli"))
             .with_directory(package("lib", "tools-lib"));
 
-        let ids: Vec<usize> = graph_of(&root).nodes.iter().map(|node| node.id).collect();
+        let ids: Vec<NodeId> = graph_of(&root).nodes.iter().map(|node| node.id).collect();
 
-        assert_eq!(ids, vec![0, 1]);
+        assert_eq!(ids, vec![NodeId(0), NodeId(1)]);
     }
 
     #[test]
@@ -381,7 +381,10 @@ mod tests {
         let graph = graph_of(&root);
 
         assert_eq!(names_of(&graph), vec!["shop"]);
-        assert_eq!(names_beneath(&graph, Some(0)), vec!["shop-api", "shop-web"]);
+        assert_eq!(
+            names_beneath(&graph, Some(NodeId(0))),
+            vec!["shop-api", "shop-web"]
+        );
     }
 
     #[test]
@@ -445,7 +448,7 @@ mod tests {
         );
     }
 
-    fn assert_error_node_then_shop(graph: &Graph, parent: Option<usize>) {
+    fn assert_error_node_then_shop(graph: &Graph, parent: Option<NodeId>) {
         assert_eq!(names_beneath(graph, parent), vec!["billing", "shop"]);
         let nodes: Vec<&crate::Node> = graph
             .children_of(parent)
@@ -489,7 +492,7 @@ mod tests {
         let graph = graph_of(&root);
 
         assert_eq!(names_of(&graph), vec!["my-repo"]);
-        assert_error_node_then_shop(&graph, Some(0));
+        assert_error_node_then_shop(&graph, Some(NodeId(0)));
     }
 
     #[test]
@@ -505,14 +508,17 @@ mod tests {
         let graph = graph_of(&root);
 
         assert_eq!(names_of(&graph), vec!["my-repo"]);
-        assert_error_node_then_shop(&graph, Some(0));
+        assert_error_node_then_shop(&graph, Some(NodeId(0)));
     }
 
     #[test]
     fn a_crate_that_lists_another_crate_with_a_path_depends_on_it_once() {
         let root = shop_and_billing("dependencies", BILLING_BY_PATH);
 
-        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(1, 0, 1)]);
+        assert_eq!(
+            top_level_dependencies(&graph_of(&root)),
+            vec![counted(1, 0, 1)]
+        );
     }
 
     #[test]
@@ -528,7 +534,7 @@ mod tests {
 
             assert_eq!(
                 top_level_dependencies(&graph_of(&root)),
-                vec![(1, 0, 1)],
+                vec![counted(1, 0, 1)],
                 "{section}"
             );
         }
@@ -541,7 +547,10 @@ mod tests {
             &format!("{BILLING_BY_PATH}\n\n[dev-dependencies]\n{BILLING_BY_PATH}"),
         );
 
-        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(1, 0, 2)]);
+        assert_eq!(
+            top_level_dependencies(&graph_of(&root)),
+            vec![counted(1, 0, 2)]
+        );
     }
 
     #[test]
@@ -573,7 +582,10 @@ mod tests {
             .with_directory(shop_listing("dependencies", BILLING_BY_PATH))
             .with_directory(package("billing", "billing"));
 
-        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(0, 1, 1)]);
+        assert_eq!(
+            top_level_dependencies(&graph_of(&root)),
+            vec![counted(0, 1, 1)]
+        );
     }
 
     #[test]
@@ -603,7 +615,10 @@ mod tests {
             )
             .with_directory(package("billing", "billing"));
 
-        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(0, 1, 2)]);
+        assert_eq!(
+            top_level_dependencies(&graph_of(&root)),
+            vec![counted(0, 1, 2)]
+        );
     }
 
     #[test]
@@ -619,8 +634,8 @@ mod tests {
         let graph = graph_of(&root);
 
         assert_eq!(top_level_dependencies(&graph), vec![]);
-        let members = graph.children_of(Some(0));
-        assert_eq!(graph.dependencies_between(&members), vec![(1, 0, 1)]);
+        let members = graph.children_of(Some(NodeId(0)));
+        assert_eq!(graph.dependencies_between(&members), vec![counted(1, 0, 1)]);
     }
 
     #[test]
@@ -636,7 +651,10 @@ mod tests {
                 "[package]\nname = \"tools\"\n\n[dependencies]\nbackend-api = { path = \"../backend/api\" }\n",
             ));
 
-        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(1, 0, 1)]);
+        assert_eq!(
+            top_level_dependencies(&graph_of(&root)),
+            vec![counted(1, 0, 1)]
+        );
     }
 
     #[test]
@@ -656,7 +674,10 @@ mod tests {
             )
             .with_directory(package("billing", "billing"));
 
-        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(0, 1, 1)]);
+        assert_eq!(
+            top_level_dependencies(&graph_of(&root)),
+            vec![counted(0, 1, 1)]
+        );
     }
 
     #[test]
@@ -669,7 +690,10 @@ mod tests {
             ))
             .with_directory(package("billing", "billing"));
 
-        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(0, 1, 1)]);
+        assert_eq!(
+            top_level_dependencies(&graph_of(&root)),
+            vec![counted(0, 1, 1)]
+        );
     }
 
     #[test]
@@ -684,7 +708,10 @@ mod tests {
                 "[package]\nname = \"tools\"\n\n[dependencies]\nshop = { path = \"../shop\" }\n",
             ));
 
-        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(1, 0, 1)]);
+        assert_eq!(
+            top_level_dependencies(&graph_of(&root)),
+            vec![counted(1, 0, 1)]
+        );
     }
 
     #[test]
@@ -733,7 +760,10 @@ mod tests {
 
         let graph = graph_of(&root);
 
-        assert_eq!(names_beneath(&graph, Some(0)), vec!["shop-api", "main.rs"]);
-        assert_eq!(names_beneath(&graph, Some(1)), vec!["lib.rs"]);
+        assert_eq!(
+            names_beneath(&graph, Some(NodeId(0))),
+            vec!["shop-api", "main.rs"]
+        );
+        assert_eq!(names_beneath(&graph, Some(NodeId(1))), vec!["lib.rs"]);
     }
 }

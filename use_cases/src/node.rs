@@ -1,13 +1,48 @@
+use std::ops::{Index, IndexMut};
+
 use crate::Dependency;
+
+/// Which node: its place in the graph's list of nodes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId(pub usize);
+
+/// A list per node id, like the nodes of a graph, reads `list[node]`.
+impl<T> Index<NodeId> for [T] {
+    type Output = T;
+
+    fn index(&self, node: NodeId) -> &T {
+        &self[node.0]
+    }
+}
+
+impl<T> IndexMut<NodeId> for [T] {
+    fn index_mut(&mut self, node: NodeId) -> &mut T {
+        &mut self[node.0]
+    }
+}
+
+impl<T> Index<NodeId> for Vec<T> {
+    type Output = T;
+
+    fn index(&self, node: NodeId) -> &T {
+        &self[node.0]
+    }
+}
+
+impl<T> IndexMut<NodeId> for Vec<T> {
+    fn index_mut(&mut self, node: NodeId) -> &mut T {
+        &mut self[node.0]
+    }
+}
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Node {
-    pub id: usize,
+    pub id: NodeId,
     pub name: String,
     pub error: Option<String>,
     pub dependencies: Vec<Dependency>,
-    pub parent: Option<usize>,
-    pub children: Vec<usize>,
+    pub parent: Option<NodeId>,
+    pub children: Vec<NodeId>,
     /// The folder that holds the node's code, relative to the repository, `/` separated.
     pub folder: Option<String>,
     pub location: Option<SourceLocation>,
@@ -24,7 +59,7 @@ pub struct SourceLocation {
 
 impl Node {
     /// All uses of the same target add up into one dependency.
-    pub(crate) fn depend_on(&mut self, target: usize, reason: &str) {
+    pub(crate) fn depend_on(&mut self, target: NodeId, reason: &str) {
         let index = match self
             .dependencies
             .iter()

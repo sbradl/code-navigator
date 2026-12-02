@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::{Dependency, Graph, Node};
+use crate::{Dependency, Graph, Node, NodeId};
 
 /// The graph as JSON, to see why nodes depend on each other: every node with
 /// its path and source location, and every dependency the scan found, with the
@@ -9,7 +9,7 @@ pub struct ExportGraphUseCase;
 
 impl ExportGraphUseCase {
     pub fn handle(&self, graph: &Graph) -> String {
-        let path = |node: usize| graph.names_to(node).join(" › ");
+        let path = |node: NodeId| graph.names_to(node).join(" › ");
         let nodes: Vec<Value> = graph
             .nodes
             .iter()
@@ -47,7 +47,7 @@ fn node_json(node: &Node, path: String) -> Value {
         .as_ref()
         .map(|location| format!("{}:{}", location.file, location.line));
     json!({
-        "id": node.id,
+        "id": node.id.0,
         "path": path,
         "folder": node.folder,
         "location": location,
@@ -62,17 +62,17 @@ mod tests {
     #[test]
     fn a_dependency_shows_its_ends_by_path_and_why() {
         let node = |id: usize, name: &str| Node {
-            id,
+            id: NodeId(id),
             name: name.to_string(),
             ..Node::default()
         };
         let mut graph = Graph {
             nodes: vec![node(0, "shop"), node(1, "Cart"), node(2, "billing")],
         };
-        graph.nodes[0].children.push(1);
-        graph.nodes[1].parent = Some(0);
+        graph.nodes[0].children.push(NodeId(1));
+        graph.nodes[1].parent = Some(NodeId(0));
         graph.nodes[1].dependencies.push(Dependency {
-            target: 2,
+            target: NodeId(2),
             count: 3,
             reasons: vec!["Invoice".to_string()],
         });

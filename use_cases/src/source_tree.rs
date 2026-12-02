@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::{Declaration, Language};
-use crate::{File, SourceLocation};
+use crate::{File, NodeId, SourceLocation};
 
 /// A source file found while walking the repository.
 pub(crate) struct SourceFile {
@@ -24,7 +24,7 @@ struct ReadFile {
 
 /// A node whose code sits in a folder, like a project or a package.
 pub(crate) struct Owner {
-    pub node: usize,
+    pub node: NodeId,
     pub folder: Vec<String>,
     /// The owners it lists in its manifest, by index; their code is the only other code it can use.
     pub references: Vec<usize>,
@@ -119,13 +119,13 @@ pub(crate) fn relative(folder: &[String]) -> String {
 /// The types and callables an owner declares; a callable name declared twice leads nowhere.
 #[derive(Clone, Default)]
 struct Names {
-    types: HashMap<String, usize>,
-    callables: HashMap<String, Option<usize>>,
+    types: HashMap<String, NodeId>,
+    callables: HashMap<String, Option<NodeId>>,
 }
 
 /// What a declaration's code uses, to resolve once all owners are known.
 struct Uses {
-    node: usize,
+    node: NodeId,
     owner: usize,
     used: Vec<String>,
     called: Vec<String>,
@@ -133,7 +133,7 @@ struct Uses {
 
 struct SourceTree<'a> {
     builder: &'a mut GraphBuilder,
-    folders: HashMap<Vec<String>, usize>,
+    folders: HashMap<Vec<String>, NodeId>,
     names: Vec<Names>,
     uses: Vec<Uses>,
 }
@@ -161,7 +161,7 @@ impl SourceTree<'_> {
     }
 
     /// The node of `folder`, with the folders between it and the owner.
-    fn folder_node(&mut self, owner: &Owner, folder: &[String]) -> usize {
+    fn folder_node(&mut self, owner: &Owner, folder: &[String]) -> NodeId {
         if folder.len() <= owner.folder.len() {
             return owner.node;
         }
@@ -180,7 +180,7 @@ impl SourceTree<'_> {
     fn add_declaration(
         &mut self,
         owner: usize,
-        parent: usize,
+        parent: NodeId,
         path: &str,
         declaration: Declaration,
     ) {
@@ -201,7 +201,7 @@ impl SourceTree<'_> {
         }
     }
 
-    fn name(&mut self, owner: usize, node: usize, declaration: &Declaration) {
+    fn name(&mut self, owner: usize, node: NodeId, declaration: &Declaration) {
         let names = &mut self.names[owner];
         if declaration.is_type {
             names.types.entry(declaration.name.clone()).or_insert(node);
@@ -238,7 +238,7 @@ impl SourceTree<'_> {
     }
 
     /// The owner's own callable, else the only one among the referenced owners.
-    fn callable(&self, visible: &[usize], name: &str) -> Option<usize> {
+    fn callable(&self, visible: &[usize], name: &str) -> Option<NodeId> {
         if let Some(own) = self.names[visible[0]].callables.get(name) {
             return *own;
         }

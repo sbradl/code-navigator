@@ -2,7 +2,7 @@ use eframe::egui::{
     Align2, Color32, FontId, Label, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
     Ui, Vec2, pos2,
 };
-use use_cases::{DependencyViewModel, GraphViewModel, NodeViewModel};
+use use_cases::{DependencyViewModel, GraphViewModel, NodeId, NodeViewModel};
 
 const LINE_COLOR: Color32 = Color32::from_gray(140);
 /// Lines that do not touch the selection, while there is one.
@@ -25,15 +25,15 @@ const WHEEL_ZOOM: f32 = 0.0015;
 #[derive(Debug, PartialEq)]
 pub enum GraphAction {
     Select {
-        node: usize,
+        node: NodeId,
         adding: bool,
     },
     ClearSelection,
-    ZoomTo(usize),
+    ZoomTo(NodeId),
     /// Show only this node, or the selection it belongs to, and the changes.
-    RestrictTo(usize),
-    OpenEditor(usize),
-    ShowDiff(usize),
+    RestrictTo(NodeId),
+    OpenEditor(NodeId),
+    ShowDiff(NodeId),
 }
 
 /// Shows the whole graph with seamless zoom: the mouse wheel zooms around the
@@ -43,10 +43,10 @@ pub struct GraphRenderer {
     camera: Option<Camera>,
     /// Where the view is gliding to: a node, or `None` for the whole graph. Its camera is
     /// worked out anew every frame, as a new layout may move the node.
-    target: Option<Option<usize>>,
+    target: Option<Option<NodeId>>,
     lines: Lines,
     /// The open nodes around the middle of the view, from the top level down.
-    location: Vec<usize>,
+    location: Vec<NodeId>,
     view_size: Vec2,
 }
 
@@ -60,15 +60,15 @@ struct Camera {
 /// The lines between the nodes shown, kept until other nodes show.
 #[derive(Default)]
 struct Lines {
-    shown: Vec<usize>,
+    shown: Vec<NodeId>,
     dependencies: Vec<DependencyViewModel>,
 }
 
 /// The nodes of one frame: open ones show their children, shown ones are drawn filled.
 #[derive(Default)]
 struct Frame {
-    open: Vec<(usize, f32)>,
-    shown: Vec<usize>,
+    open: Vec<(NodeId, f32)>,
+    shown: Vec<NodeId>,
 }
 
 impl GraphRenderer {
@@ -89,12 +89,12 @@ impl GraphRenderer {
         self.lines = Lines::default();
     }
 
-    pub fn location(&self) -> &[usize] {
+    pub fn location(&self) -> &[NodeId] {
         &self.location
     }
 
     /// Moves the view smoothly onto `node`, or onto the whole graph.
-    pub fn zoom_to(&mut self, node: Option<usize>) {
+    pub fn zoom_to(&mut self, node: Option<NodeId>) {
         self.target = Some(node);
     }
 
@@ -102,8 +102,8 @@ impl GraphRenderer {
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        selected: &[usize],
-        dependencies: &dyn Fn(&[usize]) -> Vec<DependencyViewModel>,
+        selected: &[NodeId],
+        dependencies: &dyn Fn(&[NodeId]) -> Vec<DependencyViewModel>,
     ) -> Vec<GraphAction> {
         if self.view_model.top_level.is_empty() {
             ui.label("No nodes found");
@@ -149,7 +149,7 @@ impl GraphRenderer {
     }
 
     /// The camera showing `node`, or the whole graph, with a small margin.
-    fn camera_on(&self, node: Option<usize>) -> Camera {
+    fn camera_on(&self, node: Option<NodeId>) -> Camera {
         let bounds = match node {
             Some(node) => circle(&self.view_model.nodes[node]),
             None => self.bounds(),
@@ -178,7 +178,7 @@ impl GraphRenderer {
     }
 
     /// Nodes outside the view still count for the lines, but are not opened.
-    fn visit(&self, node: usize, camera: Camera, area: Rect, frame: &mut Frame) {
+    fn visit(&self, node: NodeId, camera: Camera, area: Rect, frame: &mut Frame) {
         let view_model = &self.view_model.nodes[node];
         let radius = view_model.radius * camera.scale;
         let visible = area
@@ -199,8 +199,8 @@ impl GraphRenderer {
 
     fn update_lines(
         &mut self,
-        shown: &[usize],
-        dependencies: &dyn Fn(&[usize]) -> Vec<DependencyViewModel>,
+        shown: &[NodeId],
+        dependencies: &dyn Fn(&[NodeId]) -> Vec<DependencyViewModel>,
     ) {
         if self.lines.shown != shown {
             self.lines = Lines {
@@ -211,7 +211,7 @@ impl GraphRenderer {
     }
 
     /// The deepest open node holding the middle of the view, and those above it.
-    fn location_at(&self, frame: &Frame, camera: Camera, area: Rect) -> Vec<usize> {
+    fn location_at(&self, frame: &Frame, camera: Camera, area: Rect) -> Vec<NodeId> {
         frame
             .open
             .iter()
@@ -230,7 +230,7 @@ impl GraphRenderer {
         frame: &Frame,
         camera: Camera,
         area: Rect,
-        selected: &[usize],
+        selected: &[NodeId],
     ) -> Vec<GraphAction> {
         let mut actions = self.draw_open_nodes(ui, frame, camera, area, selected);
         self.draw_lines(&ui.painter_at(area), camera, area, selected);
@@ -244,7 +244,7 @@ impl GraphRenderer {
         frame: &Frame,
         camera: Camera,
         area: Rect,
-        selected: &[usize],
+        selected: &[NodeId],
     ) -> Vec<GraphAction> {
         let mut actions = Vec::new();
         for (node, openness) in &frame.open {
@@ -263,7 +263,7 @@ impl GraphRenderer {
     }
 
     /// Lines that do not touch the selection, or a node inside it, fade.
-    fn draw_lines(&self, painter: &Painter, camera: Camera, area: Rect, selected: &[usize]) {
+    fn draw_lines(&self, painter: &Painter, camera: Camera, area: Rect, selected: &[NodeId]) {
         let focus = self.beneath(selected);
         for line in &self.lines.dependencies {
             let touches_focus = focus.contains(&line.from) || focus.contains(&line.to);
@@ -281,7 +281,7 @@ impl GraphRenderer {
         frame: &Frame,
         camera: Camera,
         area: Rect,
-        selected: &[usize],
+        selected: &[NodeId],
     ) -> Vec<GraphAction> {
         let mut actions = Vec::new();
         for node in &frame.shown {
@@ -301,7 +301,7 @@ impl GraphRenderer {
     }
 
     /// `nodes` and every node inside them.
-    fn beneath(&self, nodes: &[usize]) -> std::collections::HashSet<usize> {
+    fn beneath(&self, nodes: &[NodeId]) -> std::collections::HashSet<NodeId> {
         let mut found = std::collections::HashSet::new();
         let mut waiting = nodes.to_vec();
         while let Some(node) = waiting.pop() {
@@ -312,7 +312,7 @@ impl GraphRenderer {
         found
     }
 
-    fn incoming(&self, node: usize) -> usize {
+    fn incoming(&self, node: NodeId) -> usize {
         self.lines
             .dependencies
             .iter()
@@ -576,7 +576,7 @@ mod tests {
         GraphViewModel {
             nodes: vec![
                 NodeViewModel {
-                    children: vec![2],
+                    children: vec![NodeId(2)],
                     ..node(0, "shop", 62.5, 50.0)
                 },
                 NodeViewModel {
@@ -588,13 +588,13 @@ mod tests {
                     ..node(2, "Cart.cs", 62.5, 27.0)
                 },
             ],
-            top_level: vec![0, 1],
+            top_level: vec![NodeId(0), NodeId(1)],
         }
     }
 
     fn node(id: usize, name: &str, x: f32, radius: f32) -> NodeViewModel {
         NodeViewModel {
-            id,
+            id: NodeId(id),
             name: name.to_string(),
             x,
             radius,
@@ -603,7 +603,7 @@ mod tests {
         }
     }
 
-    fn one_line(shown: &[usize]) -> Vec<DependencyViewModel> {
+    fn one_line(shown: &[NodeId]) -> Vec<DependencyViewModel> {
         vec![DependencyViewModel {
             from: shown[0],
             to: shown[1],
@@ -678,7 +678,7 @@ mod tests {
         harness.run();
 
         assert!(actions.borrow().contains(&GraphAction::Select {
-            node: 0,
+            node: NodeId(0),
             adding: false
         }));
     }
@@ -696,7 +696,11 @@ mod tests {
         harness.get_by_label("Open in editor").click();
         harness.run();
 
-        assert!(actions.borrow().contains(&GraphAction::ZoomTo(0)));
-        assert!(actions.borrow().contains(&GraphAction::OpenEditor(1)));
+        assert!(actions.borrow().contains(&GraphAction::ZoomTo(NodeId(0))));
+        assert!(
+            actions
+                .borrow()
+                .contains(&GraphAction::OpenEditor(NodeId(1)))
+        );
     }
 }
