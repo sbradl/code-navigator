@@ -1,7 +1,11 @@
 use std::time::{Duration, Instant};
 
+use crate::dotnet_visitor::DotNetVisitor;
+use crate::rust_visitor::RustVisitor;
+use crate::typescript_visitor::TypeScriptVisitor;
+use crate::visitor::Visitor;
 use crate::visitor::walk;
-use crate::{Directory, DotNetVisitor, Graph, RustVisitor, TypeScriptVisitor, Visitor};
+use crate::{Directory, Graph};
 
 pub struct ScanRepositoryUseCase;
 

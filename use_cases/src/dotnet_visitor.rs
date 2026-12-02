@@ -5,8 +5,9 @@ use std::sync::Arc;
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
 use crate::source_tree::{Owner, SourceFiles, references_by_key, relative};
+use crate::visitor::Visitor;
 use crate::visitor::{follow, split_extension};
-use crate::{File, Graph, NodeId, Visitor};
+use crate::{File, Graph, NodeId};
 
 /// MSBuild projects: C#, F#, Visual Basic, and C++, managed or native.
 const PROJECT_EXTENSIONS: [&str; 4] = ["csproj", "fsproj", "vbproj", "vcxproj"];

@@ -5,8 +5,9 @@ use std::sync::Arc;
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
 use crate::source_tree::{Owner, SourceFiles, references_by_key, relative};
+use crate::visitor::Visitor;
 use crate::visitor::{folder_name, follow, split_extension};
-use crate::{File, Graph, NodeId, Visitor};
+use crate::{File, Graph, NodeId};
 
 /// Dependencies a Cargo.toml lists with a `path`.
 const PATH_IN_CARGO_TOML: &str = "path in Cargo.toml";

@@ -6,8 +6,9 @@ use serde_json::Value;
 use crate::graph_builder::GraphBuilder;
 use crate::source_code::Language;
 use crate::source_tree::{Owner, SourceFiles, references_by_key, relative};
+use crate::visitor::Visitor;
 use crate::visitor::{folder_name, split_extension};
-use crate::{File, Graph, NodeId, Visitor};
+use crate::{File, Graph, NodeId};
 
 const DEPENDENCY_SECTIONS: [&str; 4] = [
     "dependencies",

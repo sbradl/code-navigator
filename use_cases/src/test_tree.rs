@@ -2,8 +2,9 @@ use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::visitor::Visitor;
 use crate::visitor::walk;
-use crate::{DependencyCount, Directory, File, NodeId, Visitor};
+use crate::{DependencyCount, Directory, File, NodeId};
 
 #[derive(Clone)]
 pub struct StubDirectory {
