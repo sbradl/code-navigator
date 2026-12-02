@@ -2,7 +2,8 @@ use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::{Directory, File};
+use crate::visitor::walk;
+use crate::{Directory, File, Visitor};
 
 #[derive(Clone)]
 pub struct StubDirectory {
@@ -91,6 +92,13 @@ impl File for StubFile {
     fn content(&self) -> io::Result<String> {
         Ok(self.content.clone())
     }
+}
+
+/// The graph a visitor of type `V` builds from one walk over `root`.
+pub fn walked_graph<V: Visitor + Default>(root: &StubDirectory) -> crate::Graph {
+    let mut visitor = V::default();
+    walk(root, &mut [&mut visitor]);
+    visitor.graph()
 }
 
 /// The names of the top-level nodes.

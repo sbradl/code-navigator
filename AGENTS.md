@@ -14,7 +14,7 @@ The app is small; adapting languages easily matters more than strict layering.
 
 ### Decisions
 - **Crates.** `use_cases` (use cases, services, ports, language support) and `app` (UI, adapters, `main`, wiring). `app` depends on `use_cases`, never the other way round.
-- **Language support lives in `use_cases`.** Each language is a visitor over directories and files; the visitor walks the tree itself. Directory and file are small interfaces in `use_cases`; their implementations live in `app` and come from the file system adapter.
+- **Language support lives in `use_cases`.** One shared walk visits directories and files; each language is a visitor that only receives them. Directory and file are small interfaces in `use_cases`; their implementations live in `app` and come from the file system adapter.
 - **Errors are return values** (`Result`), in every crate. Input errors go back to `app`, which shows them in a message box. Why: the guidelines allow one style per project, and Rust has no exceptions.
 - **Use cases.** `<Name>UseCase` holds the ports and runs in `handle`, which returns the result (`Option` for a canceled selection, `Result` for an input error). "UseCase", where the guidelines say "Handler": the user's choice.
 - **Ports live in `use_cases`, `app` implements them.** Ports ask for data (`RepositorySelector`).

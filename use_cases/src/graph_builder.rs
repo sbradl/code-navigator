@@ -9,7 +9,7 @@ use crate::{Graph, Node, SourceLocation};
 pub(crate) struct GraphBuilder {
     nodes: Vec<Node>,
     keys: HashMap<String, usize>,
-    references: Vec<(usize, String)>,
+    references: Vec<(usize, String, &'static str)>,
 }
 
 impl GraphBuilder {
@@ -32,8 +32,13 @@ impl GraphBuilder {
         self.nodes[node].location = Some(location);
     }
 
-    pub fn add_error_node(&mut self, name: String, error: io::Error) {
+    pub fn add_error_node(&mut self, name: String, error: &io::Error) {
         self.push(name, Some(error.to_string()));
+    }
+
+    pub fn add_error_child(&mut self, parent: usize, name: String, error: &io::Error) {
+        let child = self.add_child(parent, name);
+        self.nodes[child].error = Some(error.to_string());
     }
 
     /// From now on `key` leads to `node`; the first node a key leads to keeps it.
@@ -53,14 +58,19 @@ impl GraphBuilder {
     }
 
     pub fn refer(&mut self, source: usize, key: String) {
-        self.references.push((source, key));
+        self.refer_because(source, key, MANIFEST);
+    }
+
+    /// Like `refer`, for a manifest whose own words say more.
+    pub fn refer_because(&mut self, source: usize, key: String, reason: &'static str) {
+        self.references.push((source, key, reason));
     }
 
     /// References within one node, and to keys that lead nowhere, are left out.
     pub fn graph(mut self) -> Graph {
-        for (source, key) in std::mem::take(&mut self.references) {
+        for (source, key, reason) in std::mem::take(&mut self.references) {
             if let Some(target) = self.node_of(&key).filter(|target| *target != source) {
-                self.nodes[source].depend_on(target, MANIFEST);
+                self.nodes[source].depend_on(target, reason);
             }
         }
         Graph { nodes: self.nodes }

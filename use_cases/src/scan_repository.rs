@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crate::cached_directory::CachedDirectory;
+use crate::visitor::walk;
 use crate::{Directory, DotNetVisitor, Graph, RustVisitor, TypeScriptVisitor, Visitor};
 
 pub struct ScanRepositoryUseCase;
@@ -12,20 +12,19 @@ pub struct ScanReport {
 }
 
 impl ScanRepositoryUseCase {
-    /// The nodes of every supported language, side by side. Every language walks the
-    /// repository on its own; folders are listed only once, by the first.
+    /// The nodes of every supported language, side by side, from one walk over the repository.
     pub fn handle(&self, folder: &dyn Directory) -> (Graph, ScanReport) {
         let mut report = ScanReport::default();
-        let folder = CachedDirectory::root(folder);
+        let mut rust = RustVisitor::default();
+        let mut dotnet = DotNetVisitor::default();
+        let mut typescript = TypeScriptVisitor::default();
+        report.time("walking the folders", || {
+            walk(folder, &mut [&mut rust, &mut dotnet, &mut typescript])
+        });
         let graphs = [
-            graph_of(RustVisitor::default(), &folder, "Rust", &mut report),
-            graph_of(DotNetVisitor::default(), &folder, ".NET", &mut report),
-            graph_of(
-                TypeScriptVisitor::default(),
-                &folder,
-                "TypeScript",
-                &mut report,
-            ),
+            graph_of(rust, "Rust", &mut report),
+            graph_of(dotnet, ".NET", &mut report),
+            graph_of(typescript, "TypeScript", &mut report),
         ];
         (Graph::merged(graphs), report)
     }
@@ -41,28 +40,20 @@ impl ScanReport {
             .collect();
         lines.join("\n")
     }
+
+    fn time<T>(&mut self, step: &str, run: impl FnOnce() -> T) -> T {
+        let started = Instant::now();
+        let result = run();
+        self.steps.push((step.to_string(), started.elapsed()));
+        result
+    }
 }
 
-/// The first walk lists the folders; building the graph reads and parses the code.
-fn graph_of(
-    mut visitor: impl Visitor,
-    folder: &dyn Directory,
-    language: &str,
-    report: &mut ScanReport,
-) -> Graph {
-    let started = Instant::now();
-    visitor.visit_directory(folder);
-    report.steps.push((
-        format!("{language}, walking the folders"),
-        started.elapsed(),
-    ));
-    let started = Instant::now();
-    let graph = visitor.graph();
-    report.steps.push((
-        format!("{language}, reading and parsing code"),
-        started.elapsed(),
-    ));
-    graph
+/// Building the graph reads and parses the code.
+fn graph_of(visitor: impl Visitor, language: &str, report: &mut ScanReport) -> Graph {
+    report.time(&format!("{language}, reading and parsing code"), || {
+        visitor.graph()
+    })
 }
 
 #[cfg(test)]
@@ -104,16 +95,16 @@ mod tests {
     }
 
     #[test]
-    fn the_report_names_every_step_of_every_language() {
+    fn the_report_names_the_walk_and_every_language() {
         let folder = StubDirectory::new("my-repo");
 
         let (_, report) = ScanRepositoryUseCase.handle(&folder);
 
-        assert_eq!(report.steps.len(), 6);
+        assert_eq!(report.steps.len(), 4);
         assert!(
             report
                 .summary()
-                .starts_with("Rust, walking the folders: 0.0 s\n")
+                .starts_with("walking the folders: 0.0 s\nRust, reading and parsing code: ")
         );
     }
 }

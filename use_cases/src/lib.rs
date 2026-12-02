@@ -1,4 +1,3 @@
-mod cached_directory;
 mod choose_editor;
 mod commit;
 mod connected_order;

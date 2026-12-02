@@ -19,4 +19,4 @@
 | editor opened | The external tool has been opened. | |
 
 Not glossary terms (language- or architecture-specific): solution, project, layers.
-Not glossary terms (technical): app (the word used in conversation for the product); directory, file (the file system tree the language visitors walk, never shown to the developer; "directory" for the repository itself stays replaced).
+Not glossary terms (technical): app (the word used in conversation for the product); directory, file (the file system tree the shared walk hands to the language visitors, never shown to the developer; "directory" for the repository itself stays replaced).

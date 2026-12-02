@@ -17,9 +17,6 @@ pub(crate) struct Declaration {
     pub called_names: BTreeSet<String>,
 }
 
-/// JavaScript too: TypeScript reads it.
-const TYPESCRIPT: [&str; 8] = ["ts", "mts", "cts", "js", "mjs", "cjs", "tsx", "jsx"];
-
 pub(crate) struct Language {
     grammar: tree_sitter::Language,
     types: &'static [&'static str],
@@ -44,15 +41,9 @@ impl Language {
                 tree_sitter_typescript::LANGUAGE_TSX.into(),
             )),
             "cpp" | "cxx" | "cc" | "c" | "h" | "hpp" | "hxx" | "inl" => Some(Self::cpp()),
+            "rs" => Some(Self::rust()),
             _ => None,
         }
-    }
-
-    pub fn is_typescript(file_name: &str) -> bool {
-        let extension = file_name
-            .rsplit_once('.')
-            .map(|(_, extension)| extension.to_lowercase());
-        extension.is_some_and(|extension| TYPESCRIPT.contains(&extension.as_str()))
     }
 
     fn csharp() -> Language {
@@ -105,6 +96,25 @@ impl Language {
             functions: &["function_definition"],
             call: "call_expression",
             is_cpp: true,
+        }
+    }
+
+    /// `impl Shop` is a type of its own named `Shop`, beside the struct, holding the methods.
+    fn rust() -> Language {
+        Language {
+            grammar: tree_sitter_rust::LANGUAGE.into(),
+            types: &[
+                "struct_item",
+                "enum_item",
+                "union_item",
+                "trait_item",
+                "type_item",
+                "impl_item",
+            ],
+            members: &["function_item", "function_signature_item"],
+            functions: &["function_item"],
+            call: "call_expression",
+            is_cpp: false,
         }
     }
 
@@ -208,12 +218,15 @@ impl Code<'_> {
         &self.0[node.byte_range()]
     }
 
-    /// The `name` of a declaration, or the name a C++ function's declarator gives, like `Shop::sell`.
+    /// The `name` of a declaration, the name a C++ function's declarator gives,
+    /// like `Shop::sell`, or the `type` of a Rust `impl` block.
     fn name_of(&self, node: SyntaxNode) -> Option<String> {
         if let Some(name) = node.child_by_field_name("name") {
             return Some(self.text(name).to_string());
         }
-        let mut declarator = node.child_by_field_name("declarator")?;
+        let Some(mut declarator) = node.child_by_field_name("declarator") else {
+            return Some(self.text(node.child_by_field_name("type")?).to_string());
+        };
         while let Some(inner) = declarator.child_by_field_name("declarator") {
             declarator = inner;
         }
@@ -323,5 +336,23 @@ mod tests {
         assert_eq!(names(&declarations), vec!["Bridge", "Bridge::Close"]);
         assert_eq!(names(&declarations[0].members), vec!["Open"]);
         assert!(declarations[1].used_names.contains("Shop"));
+    }
+
+    #[test]
+    fn rust_finds_types_impl_blocks_with_their_methods_and_functions() {
+        let source = "pub struct Cart;\n\nimpl Cart {\n    pub fn pay(&self) { self.billing.charge(); total(); }\n}\n\npub trait Billing { fn charge(&self); }\n\npub fn total() -> u32 { 0 }\n";
+
+        let declarations = Language::of("cart.rs").unwrap().declarations(source);
+
+        assert_eq!(
+            names(&declarations),
+            vec!["Cart", "Cart", "Billing", "total"]
+        );
+        assert_eq!(names(&declarations[1].members), vec!["pay"]);
+        assert_eq!(names(&declarations[2].members), vec!["charge"]);
+        assert_eq!(
+            declarations[1].members[0].called_names,
+            BTreeSet::from(["charge".to_string(), "total".to_string()])
+        );
     }
 }

@@ -4,10 +4,9 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::graph_builder::GraphBuilder;
-use crate::source_code::Language;
 use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
-use crate::visitor::visit_contents;
-use crate::{Directory, File, Graph, Visitor};
+use crate::visitor::{folder_name, split_extension};
+use crate::{File, Graph, Visitor};
 
 const DEPENDENCY_SECTIONS: [&str; 4] = [
     "dependencies",
@@ -16,6 +15,9 @@ const DEPENDENCY_SECTIONS: [&str; 4] = [
     "optionalDependencies",
 ];
 
+/// JavaScript too: TypeScript reads it.
+const SOURCE_EXTENSIONS: [&str; 8] = ["ts", "mts", "cts", "js", "mjs", "cjs", "tsx", "jsx"];
+
 /// TypeScript and JavaScript, Angular included: a package.json is a node named
 /// after its package; one with `workspaces` has the packages they match as
 /// children. A package depends on the packages it lists by name. Beneath a
@@ -23,7 +25,6 @@ const DEPENDENCY_SECTIONS: [&str; 4] = [
 #[derive(Default)]
 pub struct TypeScriptVisitor {
     builder: GraphBuilder,
-    folder_path: Vec<String>,
     packages: Vec<Package>,
     source_files: Vec<SourceFile>,
 }
@@ -36,51 +37,33 @@ struct Package {
 }
 
 impl Visitor for TypeScriptVisitor {
-    fn visit_directory(&mut self, directory: &dyn Directory) {
-        self.folder_path.push(directory.name());
-        if let Err(error) = visit_contents(self, directory) {
-            self.builder.add_error_node(self.folder_name(), error);
-        }
-        self.folder_path.pop();
-    }
-
-    fn visit_file(&mut self, file: Arc<dyn File>) {
-        if Language::is_typescript(&file.name()) {
-            return self.add_source_file(file);
+    fn visit_file(&mut self, folder_path: &[String], file: Arc<dyn File>) {
+        if SOURCE_EXTENSIONS.contains(&split_extension(&file.name()).1.as_str()) {
+            return self.add_source_file(folder_path, file);
         }
         if file.name() != "package.json" {
             return;
         }
         match file.content().and_then(|content| parse_json(&content)) {
-            Ok(manifest) => self.add_package(&manifest),
-            Err(error) => self.builder.add_error_node(self.folder_name(), error),
+            Ok(manifest) => self.add_package(folder_path, &manifest),
+            Err(error) => self
+                .builder
+                .add_error_node(folder_name(folder_path), &error),
         }
+    }
+
+    fn visit_unreadable_directory(&mut self, folder_path: &[String], error: &io::Error) {
+        self.builder.add_error_node(folder_name(folder_path), error);
     }
 
     fn graph(mut self) -> Graph {
         let packages = std::mem::take(&mut self.packages);
-        let workspaces: Vec<(&Package, usize)> = packages
+        let workspaces = self.add_workspace_nodes(&packages);
+        let owners: Vec<Owner> = packages
             .iter()
-            .filter(|package| !package.workspaces.is_empty())
-            .map(|package| (package, self.builder.add_node(package.name.clone())))
+            .zip(referenced_packages(&packages))
+            .map(|(package, references)| self.add_package_node(package, references, &workspaces))
             .collect();
-        let mut owners = Vec::new();
-        for (package, references) in packages.iter().zip(referenced_packages(&packages)) {
-            let node = match workspace_of(package, &workspaces) {
-                Some(workspace) if package.workspaces.is_empty() => {
-                    self.builder.add_child(workspace, package.name.clone())
-                }
-                Some(workspace) => workspace,
-                None => self.builder.add_node(package.name.clone()),
-            };
-            self.builder.set_folder(node, relative(&package.folder));
-            self.add_references(package, node);
-            owners.push(Owner {
-                node,
-                folder: package.folder.clone(),
-                references,
-            });
-        }
         add_source_trees(
             &mut self.builder,
             &owners,
@@ -91,19 +74,51 @@ impl Visitor for TypeScriptVisitor {
 }
 
 impl TypeScriptVisitor {
-    fn add_package(&mut self, manifest: &Value) {
+    fn add_package(&mut self, folder_path: &[String], manifest: &Value) {
         let package = Package {
-            folder: self.folder_path.clone(),
-            name: text(manifest.get("name")).unwrap_or_else(|| self.folder_name()),
+            folder: folder_path.to_vec(),
+            name: text(manifest.get("name")).unwrap_or_else(|| folder_name(folder_path)),
             dependencies: dependencies(manifest),
             workspaces: workspace_patterns(manifest),
         };
         self.packages.push(package);
     }
 
-    fn add_source_file(&mut self, file: Arc<dyn File>) {
-        let folder = self.folder_path.clone();
+    fn add_source_file(&mut self, folder_path: &[String], file: Arc<dyn File>) {
+        let folder = folder_path.to_vec();
         self.source_files.push(SourceFile { folder, file });
+    }
+
+    /// A node for each package with workspaces.
+    fn add_workspace_nodes<'a>(&mut self, packages: &'a [Package]) -> Vec<(&'a Package, usize)> {
+        packages
+            .iter()
+            .filter(|package| !package.workspaces.is_empty())
+            .map(|package| (package, self.builder.add_node(package.name.clone())))
+            .collect()
+    }
+
+    /// A workspace package is its workspace's node; a member sits inside it.
+    fn add_package_node(
+        &mut self,
+        package: &Package,
+        references: Vec<usize>,
+        workspaces: &[(&Package, usize)],
+    ) -> Owner {
+        let node = match workspace_of(package, workspaces) {
+            Some(workspace) if package.workspaces.is_empty() => {
+                self.builder.add_child(workspace, package.name.clone())
+            }
+            Some(workspace) => workspace,
+            None => self.builder.add_node(package.name.clone()),
+        };
+        self.builder.set_folder(node, relative(&package.folder));
+        self.add_references(package, node);
+        Owner {
+            node,
+            folder: package.folder.clone(),
+            references,
+        }
     }
 
     fn add_references(&mut self, package: &Package, node: usize) {
@@ -111,10 +126,6 @@ impl TypeScriptVisitor {
         for dependency in &package.dependencies {
             self.builder.refer(node, dependency.clone());
         }
-    }
-
-    fn folder_name(&self) -> String {
-        self.folder_path.last().cloned().unwrap_or_default()
     }
 }
 
@@ -194,12 +205,12 @@ fn parse_json(content: &str) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_tree::{StubDirectory, names_beneath, names_of, top_level_dependencies};
+    use crate::test_tree::{
+        StubDirectory, names_beneath, names_of, top_level_dependencies, walked_graph,
+    };
 
     fn graph_of(root: &StubDirectory) -> Graph {
-        let mut visitor = TypeScriptVisitor::default();
-        visitor.visit_directory(root);
-        visitor.graph()
+        walked_graph::<TypeScriptVisitor>(root)
     }
 
     fn package(folder: &str, name: &str, dependencies: &str) -> StubDirectory {

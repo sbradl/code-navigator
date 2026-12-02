@@ -3,13 +3,15 @@ use std::io;
 use std::sync::Arc;
 
 use crate::graph_builder::GraphBuilder;
-use crate::source_code::Language;
 use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
-use crate::visitor::{follow, visit_contents};
-use crate::{Directory, File, Graph, Visitor};
+use crate::visitor::{folder_name, follow, split_extension};
+use crate::{File, Graph, Visitor};
 
 /// MSBuild projects: C#, F#, Visual Basic, and C++, managed or native.
 const PROJECT_EXTENSIONS: [&str; 4] = ["csproj", "fsproj", "vbproj", "vcxproj"];
+
+/// C# and C++ code, managed or native; F# and Visual Basic files are not read yet.
+const SOURCE_EXTENSIONS: [&str; 9] = ["cs", "cpp", "cxx", "cc", "c", "h", "hpp", "hxx", "inl"];
 
 /// A project is a node named after its file; a solution is a node named after
 /// its file, with the projects it lists as children. A project in two solutions
@@ -18,7 +20,6 @@ const PROJECT_EXTENSIONS: [&str; 4] = ["csproj", "fsproj", "vbproj", "vcxproj"];
 #[derive(Default)]
 pub struct DotNetVisitor {
     builder: GraphBuilder,
-    folder_path: Vec<String>,
     projects: Vec<Project>,
     solutions: Vec<Solution>,
     source_files: Vec<SourceFile>,
@@ -38,20 +39,12 @@ struct Solution {
 }
 
 impl Visitor for DotNetVisitor {
-    fn visit_directory(&mut self, directory: &dyn Directory) {
-        self.folder_path.push(directory.name());
-        if let Err(error) = visit_contents(self, directory) {
-            self.builder.add_error_node(self.folder_name(), error);
-        }
-        self.folder_path.pop();
-    }
-
-    fn visit_file(&mut self, file: Arc<dyn File>) {
+    fn visit_file(&mut self, folder_path: &[String], file: Arc<dyn File>) {
         let file_name = file.name();
         let (name, extension) = split_extension(&file_name);
         let is_project = PROJECT_EXTENSIONS.contains(&extension.as_str());
-        if is_source(&file_name) {
-            return self.add_source_file(file);
+        if SOURCE_EXTENSIONS.contains(&extension.as_str()) {
+            return self.add_source_file(folder_path, file);
         }
         if !is_project && extension != "sln" && extension != "slnx" {
             return;
@@ -60,10 +53,14 @@ impl Visitor for DotNetVisitor {
             .content()
             .and_then(|content| listed_paths(&content, &extension))
         {
-            Ok(paths) if is_project => self.add_project(&file_name, name, paths),
-            Ok(paths) => self.add_solution(name, paths),
-            Err(error) => self.builder.add_error_node(file_name, error),
+            Ok(paths) if is_project => self.add_project(folder_path, &file_name, name, paths),
+            Ok(paths) => self.add_solution(folder_path, name, paths),
+            Err(error) => self.builder.add_error_node(file_name, &error),
         }
+    }
+
+    fn visit_unreadable_directory(&mut self, folder_path: &[String], error: &io::Error) {
+        self.builder.add_error_node(folder_name(folder_path), error);
     }
 
     fn graph(mut self) -> Graph {
@@ -85,31 +82,29 @@ impl Visitor for DotNetVisitor {
 }
 
 impl DotNetVisitor {
-    fn add_project(&mut self, file_name: &str, name: String, references: Vec<String>) {
+    fn add_project(
+        &mut self,
+        folder_path: &[String],
+        file_name: &str,
+        name: String,
+        references: Vec<String>,
+    ) {
         let project = Project {
-            path: path_key(&self.folder_path, file_name).unwrap_or_default(),
+            path: path_key(folder_path, file_name).unwrap_or_default(),
             name,
-            folder: self.folder_path.clone(),
-            references: self.path_keys(references),
+            folder: folder_path.to_vec(),
+            references: path_keys(folder_path, references),
         };
         self.projects.push(project);
     }
 
-    fn add_solution(&mut self, name: String, projects: Vec<String>) {
-        let projects = self.path_keys(projects);
+    fn add_solution(&mut self, folder_path: &[String], name: String, projects: Vec<String>) {
+        let projects = path_keys(folder_path, projects);
         self.solutions.push(Solution { name, projects });
     }
 
-    /// Paths that climb out of the repository are left out.
-    fn path_keys(&self, paths: Vec<String>) -> Vec<String> {
-        paths
-            .iter()
-            .filter_map(|path| path_key(&self.folder_path, path))
-            .collect()
-    }
-
-    fn add_source_file(&mut self, file: Arc<dyn File>) {
-        let folder = self.folder_path.clone();
+    fn add_source_file(&mut self, folder_path: &[String], file: Arc<dyn File>) {
+        let folder = folder_path.to_vec();
         self.source_files.push(SourceFile { folder, file });
     }
 
@@ -146,10 +141,6 @@ impl DotNetVisitor {
             references,
         }
     }
-
-    fn folder_name(&self) -> String {
-        self.folder_path.last().cloned().unwrap_or_default()
-    }
 }
 
 /// Per project, the projects of the repository it references, as indexes into `projects`.
@@ -170,11 +161,6 @@ fn referenced_projects(projects: &[Project]) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// C# and C++ code, managed or native; F# and Visual Basic files are not read yet.
-fn is_source(file_name: &str) -> bool {
-    Language::of(file_name).is_some() && !Language::is_typescript(file_name)
-}
-
 /// The projects a project references, or a solution lists.
 fn listed_paths(content: &str, extension: &str) -> io::Result<Vec<String>> {
     match extension {
@@ -184,17 +170,17 @@ fn listed_paths(content: &str, extension: &str) -> io::Result<Vec<String>> {
     }
 }
 
+/// Paths that climb out of the repository are left out.
+fn path_keys(folder: &[String], paths: Vec<String>) -> Vec<String> {
+    paths
+        .iter()
+        .filter_map(|path| path_key(folder, path))
+        .collect()
+}
+
 /// Windows compares paths without case, and MSBuild runs mostly there.
 fn path_key(folder: &[String], path: &str) -> Option<String> {
     Some(follow(folder, path)?.join("/").to_lowercase())
-}
-
-/// The file name without its extension, and the extension in lowercase.
-fn split_extension(file_name: &str) -> (String, String) {
-    match file_name.rsplit_once('.') {
-        Some((stem, extension)) => (stem.to_string(), extension.to_lowercase()),
-        None => (file_name.to_string(), String::new()),
-    }
 }
 
 /// Lines like `Project("{type}") = "Billing", "src\Billing\Billing.csproj", "{id}"`;
@@ -224,12 +210,12 @@ fn xml_paths(content: &str, element: &str, attribute: &str) -> io::Result<Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_tree::{StubDirectory, names_beneath, names_of, top_level_dependencies};
+    use crate::test_tree::{
+        StubDirectory, names_beneath, names_of, top_level_dependencies, walked_graph,
+    };
 
     fn graph_of(root: &StubDirectory) -> Graph {
-        let mut visitor = DotNetVisitor::default();
-        visitor.visit_directory(root);
-        visitor.graph()
+        walked_graph::<DotNetVisitor>(root)
     }
 
     fn project(references: &[&str]) -> String {
@@ -408,5 +394,17 @@ EndProject
         let files = graph.children_of(Some(0));
 
         assert_eq!(graph.dependencies_between(&files), vec![]);
+    }
+
+    #[test]
+    fn a_typescript_file_in_a_project_folder_is_not_part_of_the_project() {
+        let root = StubDirectory::new("Shop")
+            .with_file("Shop.csproj", &project(&[]))
+            .with_file("cart.ts", "export class Cart { }\n");
+
+        assert_eq!(
+            names_beneath(&graph_of(&root), Some(0)),
+            Vec::<String>::new()
+        );
     }
 }

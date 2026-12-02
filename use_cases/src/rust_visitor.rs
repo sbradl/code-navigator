@@ -2,195 +2,195 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 
-use crate::source_tree::relative;
-use crate::visitor::{follow, is_left_out};
-use crate::{Directory, File, Graph, Node, Visitor};
+use crate::graph_builder::GraphBuilder;
+use crate::source_tree::{Owner, SourceFile, add_source_trees, relative};
+use crate::visitor::{folder_name, follow, split_extension};
+use crate::{File, Graph, Visitor};
 
+const SOURCE_EXTENSIONS: [&str; 1] = ["rs"];
+
+/// Dependencies a Cargo.toml lists with a `path`.
+const PATH_IN_CARGO_TOML: &str = "path in Cargo.toml";
+
+/// A crate is a node named after its package; a workspace is a node named
+/// after its folder, with its members as children, and is the node of its own
+/// crate too. A crate depends on the crates it lists with a `path`. Beneath a
+/// crate sit its folders, its .rs files, and their types, functions and methods.
 #[derive(Default)]
 pub struct RustVisitor {
-    nodes: Vec<Node>,
-    path_dependencies: Vec<PathDependency>,
-    crate_folders: Vec<(Vec<String>, usize)>,
-    folder_path: Vec<String>,
-    workspace_depth: usize,
-    workspace_node: usize,
-    workspace_members: Vec<String>,
-    workspace_paths: HashMap<String, Vec<String>>,
+    builder: GraphBuilder,
+    crates: Vec<Crate>,
+    source_files: Vec<SourceFile>,
+    workspace: Option<Workspace>,
 }
 
-/// A crate's Cargo.toml naming another crate of the repository with a `path`,
+/// A crate's folder and the folders of the crates it lists with a `path`,
 /// directly or through `workspace = true`.
-struct PathDependency {
-    source: usize,
-    target_folder: Vec<String>,
+struct Crate {
+    node: usize,
+    folder: Vec<String>,
+    dependencies: Vec<Vec<String>>,
+}
+
+/// The workspace the walk is inside of.
+struct Workspace {
+    folder: Vec<String>,
+    node: usize,
+    members: Vec<String>,
+    /// The paths in `[workspace.dependencies]`, by crate name.
+    paths: HashMap<String, Vec<String>>,
 }
 
 impl Visitor for RustVisitor {
-    fn graph(mut self) -> Graph {
-        self.resolve_path_dependencies();
-        Graph { nodes: self.nodes }
-    }
-
-    fn visit_directory(&mut self, directory: &dyn Directory) {
-        self.folder_path.push(directory.name());
-        if let Err(error) = self.visit_contents(directory) {
-            self.add_error_node(error);
+    fn visit_file(&mut self, folder_path: &[String], file: Arc<dyn File>) {
+        if SOURCE_EXTENSIONS.contains(&split_extension(&file.name()).1.as_str()) {
+            let folder = folder_path.to_vec();
+            return self.source_files.push(SourceFile { folder, file });
         }
-        self.folder_path.pop();
-        if self.folder_path.len() < self.workspace_depth {
-            self.leave_workspace();
+        if file.name() != "Cargo.toml" {
+            return;
         }
-    }
-
-    fn visit_file(&mut self, file: Arc<dyn File>) {
         match file.content().and_then(|content| parse_manifest(&content)) {
-            Ok(manifest) => self.visit_manifest(&manifest),
-            Err(error) => self.add_error_node(error),
+            Ok(manifest) => self.visit_manifest(folder_path, &manifest),
+            Err(error) => self.add_error_node(folder_path, &error),
         }
+    }
+
+    fn leave_directory(&mut self, folder_path: &[String]) {
+        if self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.folder == folder_path)
+        {
+            self.workspace = None;
+        }
+    }
+
+    fn visit_unreadable_directory(&mut self, folder_path: &[String], error: &io::Error) {
+        self.add_error_node(folder_path, error);
+    }
+
+    fn graph(mut self) -> Graph {
+        let crates = std::mem::take(&mut self.crates);
+        let references = referenced_crates(&crates);
+        let owners: Vec<Owner> = crates
+            .into_iter()
+            .zip(references)
+            .map(|(each, references)| Owner {
+                node: each.node,
+                folder: each.folder,
+                references,
+            })
+            .collect();
+        add_source_trees(
+            &mut self.builder,
+            &owners,
+            std::mem::take(&mut self.source_files),
+        );
+        self.builder.graph()
     }
 }
 
 impl RustVisitor {
-    fn visit_manifest(&mut self, manifest: &toml::Table) {
+    fn visit_manifest(&mut self, folder_path: &[String], manifest: &toml::Table) {
         if manifest.contains_key("workspace") {
-            self.enter_workspace(manifest);
-        } else if self.is_workspace_member() {
-            self.add_crate(manifest, self.workspace_node);
-        } else {
-            let node = self.add_node(package_name(manifest), None);
-            self.add_crate(manifest, node);
+            return self.enter_workspace(folder_path, manifest);
+        }
+        let name = package_name(manifest);
+        let node = match self.workspace_holding(folder_path) {
+            Some(workspace) => self.builder.add_child(workspace, name),
+            None => self.builder.add_node(name),
+        };
+        self.add_crate(folder_path, manifest, node);
+    }
+
+    fn enter_workspace(&mut self, folder_path: &[String], manifest: &toml::Table) {
+        let node = self.builder.add_node(folder_name(folder_path));
+        self.builder.set_folder(node, relative(folder_path));
+        self.workspace = Some(Workspace {
+            folder: folder_path.to_vec(),
+            node,
+            members: workspace_members(manifest),
+            paths: workspace_paths_in(folder_path, manifest),
+        });
+        if manifest.contains_key("package") {
+            self.add_crate(folder_path, manifest, node);
         }
     }
 
-    fn add_node(&mut self, name: String, error: Option<String>) -> usize {
-        let id = self.nodes.len();
-        self.nodes.push(Node {
-            id,
-            name,
-            error,
-            ..Node::default()
-        });
-        id
-    }
-
-    /// The crate in the current folder belongs to `node`.
-    fn add_crate(&mut self, manifest: &toml::Table, node: usize) {
-        self.crate_folders.push((self.folder_path.clone(), node));
-        // a workspace's node keeps the workspace's folder, which holds its members
-        self.nodes[node]
-            .folder
-            .get_or_insert_with(|| relative(&self.folder_path));
-        self.record_path_dependencies(manifest, node);
-    }
-
-    fn record_path_dependencies(&mut self, manifest: &toml::Table, source: usize) {
-        let target_folders: Vec<_> = dependencies(manifest)
-            .filter_map(|(name, specification)| self.target_folder(name, specification))
+    /// The crate in the folder `folder_path` leads to is the code of `node`.
+    fn add_crate(&mut self, folder_path: &[String], manifest: &toml::Table, node: usize) {
+        self.builder.set_folder(node, relative(folder_path));
+        self.builder.lead(folder_path.join("/"), node);
+        let dependencies: Vec<Vec<String>> = dependencies(manifest)
+            .filter_map(|(name, specification)| {
+                self.target_folder(folder_path, name, specification)
+            })
             .collect();
-        self.path_dependencies
-            .extend(
-                target_folders
-                    .into_iter()
-                    .map(|target_folder| PathDependency {
-                        source,
-                        target_folder,
-                    }),
-            );
+        for folder in &dependencies {
+            self.builder
+                .refer_because(node, folder.join("/"), PATH_IN_CARGO_TOML);
+        }
+        let folder = folder_path.to_vec();
+        self.crates.push(Crate {
+            node,
+            folder,
+            dependencies,
+        });
     }
 
-    fn target_folder(&self, name: &str, specification: &toml::Value) -> Option<Vec<String>> {
+    fn target_folder(
+        &self,
+        folder_path: &[String],
+        name: &str,
+        specification: &toml::Value,
+    ) -> Option<Vec<String>> {
         match path_of(specification) {
-            Some(path) => follow(&self.folder_path, path),
-            None if is_inherited(specification) => self.workspace_paths.get(name).cloned(),
+            Some(path) => follow(folder_path, path),
+            None if is_inherited(specification) => {
+                self.workspace.as_ref()?.paths.get(name).cloned()
+            }
             None => None,
         }
     }
 
-    fn resolve_path_dependencies(&mut self) {
-        for path_dependency in std::mem::take(&mut self.path_dependencies) {
-            if let Some(target) = self
-                .crate_in(&path_dependency.target_folder)
-                .filter(|target| *target != path_dependency.source)
-            {
-                self.nodes[path_dependency.source].depend_on(target, "path in Cargo.toml");
-            }
+    /// Inside a workspace, an error is one of its children.
+    fn add_error_node(&mut self, folder_path: &[String], error: &io::Error) {
+        let name = folder_name(folder_path);
+        match &self.workspace {
+            Some(workspace) => self.builder.add_error_child(workspace.node, name, error),
+            None => self.builder.add_error_node(name, error),
         }
     }
 
-    fn crate_in(&self, folder: &[String]) -> Option<usize> {
-        self.crate_folders
+    /// The node of the workspace the crate in `folder_path` is a member of.
+    fn workspace_holding(&self, folder_path: &[String]) -> Option<usize> {
+        let workspace = self.workspace.as_ref()?;
+        let path_in_workspace = folder_path[workspace.folder.len()..].join("/");
+        let is_member = workspace
+            .members
             .iter()
-            .find(|(crate_folder, _)| *crate_folder == folder)
-            .map(|(_, id)| *id)
+            .any(|member| matches_member(member, &path_in_workspace));
+        is_member.then_some(workspace.node)
     }
+}
 
-    fn add_error_node(&mut self, error: io::Error) {
-        // shortcut: errors inside a workspace are left out, until they become child nodes
-        if self.is_inside_workspace() {
-            return;
-        }
-        self.add_node(self.folder_name(), Some(error.to_string()));
-    }
-
-    fn visit_contents(&mut self, directory: &dyn Directory) -> io::Result<()> {
-        if let Some(manifest) = manifest_of(directory)? {
-            self.visit_file(manifest);
-        }
-        self.visit_subdirectories(directory)
-    }
-
-    fn visit_subdirectories(&mut self, directory: &dyn Directory) -> io::Result<()> {
-        for subdirectory in directory.directories()? {
-            if !is_left_out(&subdirectory.name()) {
-                self.visit_directory(subdirectory.as_ref());
-            }
-        }
-        Ok(())
-    }
-
-    fn enter_workspace(&mut self, manifest: &toml::Table) {
-        self.workspace_node = self.add_node(self.folder_name(), None);
-        self.workspace_depth = self.folder_path.len();
-        self.workspace_members = workspace_members(manifest);
-        self.workspace_paths = self.workspace_paths_in(manifest);
-        self.add_crate(manifest, self.workspace_node);
-    }
-
-    /// The paths in `[workspace.dependencies]` lead from the workspace's own folder.
-    fn workspace_paths_in(&self, manifest: &toml::Table) -> HashMap<String, Vec<String>> {
-        manifest
-            .get("workspace")
-            .and_then(|workspace| workspace.get("dependencies"))
-            .and_then(|dependencies| dependencies.as_table())
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, specification)| {
-                let folder = follow(&self.folder_path, path_of(specification)?)?;
-                Some((name.clone(), folder))
-            })
-            .collect()
-    }
-
-    fn leave_workspace(&mut self) {
-        self.workspace_depth = 0;
-        self.workspace_members.clear();
-        self.workspace_paths.clear();
-    }
-
-    fn is_inside_workspace(&self) -> bool {
-        self.workspace_depth > 0
-    }
-
-    fn is_workspace_member(&self) -> bool {
-        let path_in_workspace = self.folder_path[self.workspace_depth..].join("/");
-        self.workspace_members
-            .iter()
-            .any(|member| matches_member(member, &path_in_workspace))
-    }
-
-    fn folder_name(&self) -> String {
-        self.folder_path.last().cloned().unwrap_or_default()
-    }
+/// Per crate, the crates of the repository it lists, as indexes into `crates`.
+fn referenced_crates(crates: &[Crate]) -> Vec<Vec<usize>> {
+    let index: HashMap<&[String], usize> = crates
+        .iter()
+        .enumerate()
+        .map(|(index, each)| (each.folder.as_slice(), index))
+        .collect();
+    crates
+        .iter()
+        .map(|each| {
+            let folders = each.dependencies.iter();
+            folders
+                .filter_map(|folder| index.get(folder.as_slice()).copied())
+                .collect()
+        })
+        .collect()
 }
 
 /// A member is a path or a glob pattern like `crates/*`; an invalid pattern matches nothing.
@@ -204,11 +204,22 @@ fn matches_member(member: &str, path_in_workspace: &str) -> bool {
         .is_ok_and(|pattern| pattern.matches_with(path_in_workspace, one_level))
 }
 
-fn manifest_of(directory: &dyn Directory) -> io::Result<Option<Arc<dyn File>>> {
-    Ok(directory
-        .files()?
+/// The paths in `[workspace.dependencies]` lead from the workspace's own folder.
+fn workspace_paths_in(
+    folder_path: &[String],
+    manifest: &toml::Table,
+) -> HashMap<String, Vec<String>> {
+    manifest
+        .get("workspace")
+        .and_then(|workspace| workspace.get("dependencies"))
+        .and_then(|dependencies| dependencies.as_table())
         .into_iter()
-        .find(|file| file.name() == "Cargo.toml"))
+        .flatten()
+        .filter_map(|(name, specification)| {
+            let folder = follow(folder_path, path_of(specification)?)?;
+            Some((name.clone(), folder))
+        })
+        .collect()
 }
 
 fn workspace_members(manifest: &toml::Table) -> Vec<String> {
@@ -277,77 +288,72 @@ fn parse_manifest(content: &str) -> io::Result<toml::Table> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Dependency;
-    use crate::test_tree::StubDirectory;
+    use crate::test_tree::{
+        StubDirectory, names_beneath, names_of, top_level_dependencies, walked_graph,
+    };
 
-    fn top_level_nodes_of(root: &StubDirectory) -> Vec<Node> {
-        graph_of(root).nodes
+    fn graph_of(root: &StubDirectory) -> Graph {
+        walked_graph::<RustVisitor>(root)
     }
 
-    fn node(id: usize, name: &str) -> Node {
-        Node {
-            id,
-            name: name.to_string(),
-            error: None,
-            ..Node::default()
-        }
+    fn package(folder: &str, name: &str) -> StubDirectory {
+        StubDirectory::new(folder)
+            .with_file("Cargo.toml", &format!("[package]\nname = \"{name}\"\n"))
     }
+
+    /// A crate named `shop` that lists `section` with `dependency`.
+    fn shop_listing(section: &str, dependency: &str) -> StubDirectory {
+        StubDirectory::new("shop").with_file(
+            "Cargo.toml",
+            &format!("[package]\nname = \"shop\"\n\n[{section}]\n{dependency}\n"),
+        )
+    }
+
+    /// Billing first, then shop listing billing with a path.
+    fn shop_and_billing(section: &str, dependency: &str) -> StubDirectory {
+        StubDirectory::new("my-repo")
+            .with_directory(package("billing", "billing"))
+            .with_directory(shop_listing(section, dependency))
+    }
+
+    const BILLING_BY_PATH: &str = "billing = { path = \"../billing\" }";
 
     #[test]
     fn a_single_crate_is_a_top_level_node_named_after_its_package() {
-        let root =
-            StubDirectory::new("my-repo").with_file("Cargo.toml", "[package]\nname = \"shop\"\n");
+        let root = package("my-repo", "shop");
 
-        assert_eq!(top_level_nodes_of(&root), vec![node(0, "shop")]);
+        assert_eq!(names_of(&graph_of(&root)), vec!["shop"]);
     }
 
     #[test]
-    fn a_workspace_is_a_top_level_node_named_after_its_folder() {
+    fn a_workspace_is_a_top_level_node_named_after_its_folder_with_its_members_as_children() {
         let root = StubDirectory::new("shop")
             .with_file("Cargo.toml", "[workspace]\nmembers = [\"api\"]\n")
-            .with_directory(
-                StubDirectory::new("api")
-                    .with_file("Cargo.toml", "[package]\nname = \"shop-api\"\n"),
-            );
+            .with_directory(package("api", "shop-api"));
 
-        assert_eq!(top_level_nodes_of(&root), vec![node(0, "shop")]);
+        let graph = graph_of(&root);
+
+        assert_eq!(names_of(&graph), vec!["shop"]);
+        assert_eq!(names_beneath(&graph, Some(0)), vec!["shop-api"]);
     }
 
     #[test]
     fn crates_without_a_workspace_are_each_a_top_level_node() {
         let root = StubDirectory::new("tools")
             .with_file("README.md", "# Tools\n")
-            .with_directory(
-                StubDirectory::new("cli")
-                    .with_file("Cargo.toml", "[package]\nname = \"tools-cli\"\n"),
-            )
-            .with_directory(
-                StubDirectory::new("lib")
-                    .with_file("Cargo.toml", "[package]\nname = \"tools-lib\"\n"),
-            );
+            .with_directory(package("cli", "tools-cli"))
+            .with_directory(package("lib", "tools-lib"));
 
-        assert_eq!(
-            top_level_nodes_of(&root),
-            vec![node(0, "tools-cli"), node(1, "tools-lib")]
-        );
+        assert_eq!(names_of(&graph_of(&root)), vec!["tools-cli", "tools-lib"]);
     }
 
     #[test]
     fn each_node_gets_its_own_id() {
         let root = StubDirectory::new("tools")
-            .with_directory(
-                StubDirectory::new("cli")
-                    .with_file("Cargo.toml", "[package]\nname = \"tools-cli\"\n"),
-            )
-            .with_directory(
-                StubDirectory::new("lib")
-                    .with_file("Cargo.toml", "[package]\nname = \"tools-lib\"\n"),
-            );
+            .with_directory(package("cli", "tools-cli"))
+            .with_directory(package("lib", "tools-lib"));
 
-        let ids: Vec<usize> = top_level_nodes_of(&root)
-            .iter()
-            .map(|node| node.id)
-            .collect();
+        let ids: Vec<usize> = graph_of(&root).nodes.iter().map(|node| node.id).collect();
 
         assert_eq!(ids, vec![0, 1]);
     }
@@ -356,19 +362,10 @@ mod tests {
     fn a_crate_that_is_no_member_of_the_workspace_is_a_top_level_node_of_its_own() {
         let root = StubDirectory::new("shop")
             .with_file("Cargo.toml", "[workspace]\nmembers = [\"api\"]\n")
-            .with_directory(
-                StubDirectory::new("api")
-                    .with_file("Cargo.toml", "[package]\nname = \"shop-api\"\n"),
-            )
-            .with_directory(
-                StubDirectory::new("tools")
-                    .with_file("Cargo.toml", "[package]\nname = \"shop-tools\"\n"),
-            );
+            .with_directory(package("api", "shop-api"))
+            .with_directory(package("tools", "shop-tools"));
 
-        assert_eq!(
-            top_level_nodes_of(&root),
-            vec![node(0, "shop"), node(1, "shop-tools")]
-        );
+        assert_eq!(names_of(&graph_of(&root)), vec!["shop", "shop-tools"]);
     }
 
     #[test]
@@ -377,17 +374,14 @@ mod tests {
             .with_file("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n")
             .with_directory(
                 StubDirectory::new("crates")
-                    .with_directory(
-                        StubDirectory::new("api")
-                            .with_file("Cargo.toml", "[package]\nname = \"shop-api\"\n"),
-                    )
-                    .with_directory(
-                        StubDirectory::new("web")
-                            .with_file("Cargo.toml", "[package]\nname = \"shop-web\"\n"),
-                    ),
+                    .with_directory(package("api", "shop-api"))
+                    .with_directory(package("web", "shop-web")),
             );
 
-        assert_eq!(top_level_nodes_of(&root), vec![node(0, "shop")]);
+        let graph = graph_of(&root);
+
+        assert_eq!(names_of(&graph), vec!["shop"]);
+        assert_eq!(names_beneath(&graph, Some(0)), vec!["shop-api", "shop-web"]);
     }
 
     #[test]
@@ -396,76 +390,33 @@ mod tests {
             .with_directory(
                 StubDirectory::new("backend")
                     .with_file("Cargo.toml", "[workspace]\nmembers = [\"api\"]\n")
-                    .with_directory(
-                        StubDirectory::new("api")
-                            .with_file("Cargo.toml", "[package]\nname = \"backend-api\"\n"),
-                    ),
+                    .with_directory(package("api", "backend-api")),
             )
             .with_directory(
-                StubDirectory::new("tools").with_directory(
-                    StubDirectory::new("api")
-                        .with_file("Cargo.toml", "[package]\nname = \"tools-api\"\n"),
-                ),
+                StubDirectory::new("tools").with_directory(package("api", "tools-api")),
             );
 
-        assert_eq!(
-            top_level_nodes_of(&root),
-            vec![node(0, "backend"), node(1, "tools-api")]
-        );
+        assert_eq!(names_of(&graph_of(&root)), vec!["backend", "tools-api"]);
     }
 
     #[test]
     fn a_member_pattern_matches_only_one_folder_level() {
         let root = StubDirectory::new("shop")
             .with_file("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n")
-            .with_directory(
-                StubDirectory::new("crates").with_directory(
-                    StubDirectory::new("nested").with_directory(
-                        StubDirectory::new("deep")
-                            .with_file("Cargo.toml", "[package]\nname = \"shop-deep\"\n"),
-                    ),
-                ),
-            );
+            .with_directory(StubDirectory::new("crates").with_directory(
+                StubDirectory::new("nested").with_directory(package("deep", "shop-deep")),
+            ));
 
-        assert_eq!(
-            top_level_nodes_of(&root),
-            vec![node(0, "shop"), node(1, "shop-deep")]
-        );
-    }
-
-    /// Without folders and reasons, which only their own tests check.
-    fn graph_of(root: &StubDirectory) -> Graph {
-        let mut graph = graph_with_folders_of(root);
-        for node in &mut graph.nodes {
-            node.folder = None;
-            node.dependencies
-                .iter_mut()
-                .for_each(|dependency| dependency.reasons.clear());
-        }
-        graph
+        assert_eq!(names_of(&graph_of(&root)), vec!["shop", "shop-deep"]);
     }
 
     #[test]
     fn a_path_dependency_names_cargo_toml_as_its_reason() {
-        let root = StubDirectory::new("my-repo")
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            )
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[dependencies]\nbilling = { path = \"../billing\" }\n",
-            ));
+        let root = shop_and_billing("dependencies", BILLING_BY_PATH);
 
-        let shop = &graph_with_folders_of(&root).nodes[1];
+        let shop = &graph_of(&root).nodes[1];
 
         assert_eq!(shop.dependencies[0].reasons, vec!["path in Cargo.toml"]);
-    }
-
-    fn graph_with_folders_of(root: &StubDirectory) -> Graph {
-        let mut visitor = RustVisitor::default();
-        visitor.visit_directory(root);
-        visitor.graph()
     }
 
     #[test]
@@ -474,17 +425,11 @@ mod tests {
             .with_directory(
                 StubDirectory::new("shop")
                     .with_file("Cargo.toml", "[workspace]\nmembers = [\"api\"]\n")
-                    .with_directory(
-                        StubDirectory::new("api")
-                            .with_file("Cargo.toml", "[package]\nname = \"shop-api\"\n"),
-                    ),
+                    .with_directory(package("api", "shop-api")),
             )
-            .with_directory(
-                StubDirectory::new("tools")
-                    .with_file("Cargo.toml", "[package]\nname = \"tools\"\n"),
-            );
+            .with_directory(package("tools", "tools"));
 
-        let folders: Vec<_> = graph_with_folders_of(&root)
+        let folders: Vec<_> = graph_of(&root)
             .nodes
             .into_iter()
             .map(|node| node.folder)
@@ -492,21 +437,21 @@ mod tests {
 
         assert_eq!(
             folders,
-            vec![Some("shop".to_string()), Some("tools".to_string())]
+            vec![
+                Some("shop".to_string()),
+                Some("shop/api".to_string()),
+                Some("tools".to_string())
+            ]
         );
     }
 
-    #[test]
-    fn the_graph_of_a_single_crate_has_one_node_named_after_its_package() {
-        let root =
-            StubDirectory::new("my-repo").with_file("Cargo.toml", "[package]\nname = \"shop\"\n");
-
-        assert_eq!(graph_of(&root).nodes, vec![node(0, "shop")]);
-    }
-
-    fn assert_error_node_then_shop(nodes: &[Node]) {
-        let names: Vec<&str> = nodes.iter().map(|node| node.name.as_str()).collect();
-        assert_eq!(names, vec!["billing", "shop"]);
+    fn assert_error_node_then_shop(graph: &Graph, parent: Option<usize>) {
+        assert_eq!(names_beneath(graph, parent), vec!["billing", "shop"]);
+        let nodes: Vec<&crate::Node> = graph
+            .children_of(parent)
+            .into_iter()
+            .map(|node| &graph.nodes[node])
+            .collect();
         assert!(
             nodes[0]
                 .error
@@ -520,307 +465,122 @@ mod tests {
     fn a_broken_crate_does_not_hide_the_others() {
         let root = StubDirectory::new("my-repo")
             .with_directory(StubDirectory::new("billing").with_file("Cargo.toml", "[package"))
-            .with_directory(
-                StubDirectory::new("shop").with_file("Cargo.toml", "[package]\nname = \"shop\"\n"),
-            );
+            .with_directory(package("shop", "shop"));
 
-        assert_error_node_then_shop(&graph_of(&root).nodes);
+        assert_error_node_then_shop(&graph_of(&root), None);
     }
 
     #[test]
     fn an_unreadable_folder_does_not_hide_the_others() {
         let root = StubDirectory::new("my-repo")
             .with_directory(StubDirectory::unreadable("billing"))
-            .with_directory(
-                StubDirectory::new("shop").with_file("Cargo.toml", "[package]\nname = \"shop\"\n"),
-            );
+            .with_directory(package("shop", "shop"));
 
-        assert_error_node_then_shop(&graph_of(&root).nodes);
+        assert_error_node_then_shop(&graph_of(&root), None);
     }
 
     #[test]
-    fn an_unreadable_folder_inside_a_workspace_is_left_out_of_the_graph() {
+    fn an_unreadable_folder_inside_a_workspace_is_an_error_node_inside_it() {
         let root = StubDirectory::new("my-repo")
             .with_file("Cargo.toml", "[workspace]\nmembers = [\"shop\"]\n")
-            .with_directory(
-                StubDirectory::new("shop").with_file("Cargo.toml", "[package]\nname = \"shop\"\n"),
-            )
-            .with_directory(StubDirectory::unreadable("target"));
+            .with_directory(StubDirectory::unreadable("billing"))
+            .with_directory(package("shop", "shop"));
 
-        assert_eq!(graph_of(&root).nodes, vec![node(0, "my-repo")]);
+        let graph = graph_of(&root);
+
+        assert_eq!(names_of(&graph), vec!["my-repo"]);
+        assert_error_node_then_shop(&graph, Some(0));
     }
 
     #[test]
-    fn a_broken_member_of_a_workspace_is_left_out_of_the_graph() {
+    fn a_broken_member_of_a_workspace_is_an_error_node_inside_it() {
         let root = StubDirectory::new("my-repo")
             .with_file(
                 "Cargo.toml",
                 "[workspace]\nmembers = [\"shop\", \"billing\"]\n",
             )
-            .with_directory(
-                StubDirectory::new("shop").with_file("Cargo.toml", "[package]\nname = \"shop\"\n"),
-            )
-            .with_directory(StubDirectory::new("billing").with_file("Cargo.toml", "[package"));
+            .with_directory(StubDirectory::new("billing").with_file("Cargo.toml", "[package"))
+            .with_directory(package("shop", "shop"));
 
-        assert_eq!(graph_of(&root).nodes, vec![node(0, "my-repo")]);
+        let graph = graph_of(&root);
+
+        assert_eq!(names_of(&graph), vec!["my-repo"]);
+        assert_error_node_then_shop(&graph, Some(0));
     }
 
     #[test]
     fn a_crate_that_lists_another_crate_with_a_path_depends_on_it_once() {
-        let root = StubDirectory::new("my-repo")
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            )
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[dependencies]\nbilling = { path = \"../billing\" }\n",
-            ));
+        let root = shop_and_billing("dependencies", BILLING_BY_PATH);
 
-        let shop = &graph_of(&root).nodes[1];
-
-        assert_eq!(
-            shop.dependencies,
-            vec![Dependency {
-                target: 0,
-                count: 1,
-                ..Dependency::default()
-            }]
-        );
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(1, 0, 1)]);
     }
 
     #[test]
-    fn a_crate_listed_under_dev_dependencies_with_a_path_is_a_dependency() {
-        let root = StubDirectory::new("my-repo")
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            )
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[dev-dependencies]\nbilling = { path = \"../billing\" }\n",
-            ));
+    fn a_crate_listed_under_any_dependencies_section_with_a_path_is_a_dependency() {
+        for section in [
+            "dev-dependencies",
+            "build-dependencies",
+            "target.'cfg(windows)'.dependencies",
+            "target.'cfg(windows)'.dev-dependencies",
+            "target.'cfg(windows)'.build-dependencies",
+        ] {
+            let root = shop_and_billing(section, BILLING_BY_PATH);
 
-        let shop = &graph_of(&root).nodes[1];
-
-        assert_eq!(
-            shop.dependencies,
-            vec![Dependency {
-                target: 0,
-                count: 1,
-                ..Dependency::default()
-            }]
-        );
-    }
-
-    #[test]
-    fn a_crate_listed_under_build_dependencies_with_a_path_is_a_dependency() {
-        let root = StubDirectory::new("my-repo")
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            )
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[build-dependencies]\nbilling = { path = \"../billing\" }\n",
-            ));
-
-        let shop = &graph_of(&root).nodes[1];
-
-        assert_eq!(
-            shop.dependencies,
-            vec![Dependency {
-                target: 0,
-                count: 1,
-                ..Dependency::default()
-            }]
-        );
-    }
-
-    #[test]
-    fn a_crate_listed_under_a_platform_only_dependencies_section_with_a_path_is_a_dependency() {
-        let root = StubDirectory::new("my-repo")
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            )
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[target.'cfg(windows)'.dependencies]\nbilling = { path = \"../billing\" }\n",
-            ));
-
-        let shop = &graph_of(&root).nodes[1];
-
-        assert_eq!(
-            shop.dependencies,
-            vec![Dependency {
-                target: 0,
-                count: 1,
-                ..Dependency::default()
-            }]
-        );
-    }
-
-    #[test]
-    fn a_crate_listed_under_a_platform_only_dev_dependencies_section_with_a_path_is_a_dependency() {
-        let root = StubDirectory::new("my-repo")
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            )
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[target.'cfg(windows)'.dev-dependencies]\nbilling = { path = \"../billing\" }\n",
-            ));
-
-        let shop = &graph_of(&root).nodes[1];
-
-        assert_eq!(
-            shop.dependencies,
-            vec![Dependency {
-                target: 0,
-                count: 1,
-                ..Dependency::default()
-            }]
-        );
-    }
-
-    #[test]
-    fn a_crate_listed_under_a_platform_only_build_dependencies_section_with_a_path_is_a_dependency()
-    {
-        let root = StubDirectory::new("my-repo")
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            )
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[target.'cfg(windows)'.build-dependencies]\nbilling = { path = \"../billing\" }\n",
-            ));
-
-        let shop = &graph_of(&root).nodes[1];
-
-        assert_eq!(
-            shop.dependencies,
-            vec![Dependency {
-                target: 0,
-                count: 1,
-                ..Dependency::default()
-            }]
-        );
+            assert_eq!(
+                top_level_dependencies(&graph_of(&root)),
+                vec![(1, 0, 1)],
+                "{section}"
+            );
+        }
     }
 
     #[test]
     fn a_crate_that_lists_the_same_crate_in_two_sections_depends_on_it_with_a_count_of_two() {
-        let root = StubDirectory::new("my-repo")
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            )
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[dependencies]\nbilling = { path = \"../billing\" }\n\n[dev-dependencies]\nbilling = { path = \"../billing\" }\n",
-            ));
-
-        let shop = &graph_of(&root).nodes[1];
-
-        assert_eq!(
-            shop.dependencies,
-            vec![Dependency {
-                target: 0,
-                count: 2,
-                ..Dependency::default()
-            }]
+        let root = shop_and_billing(
+            "dependencies",
+            &format!("{BILLING_BY_PATH}\n\n[dev-dependencies]\n{BILLING_BY_PATH}"),
         );
+
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(1, 0, 2)]);
     }
 
     #[test]
     fn a_path_that_leads_nowhere_gives_no_dependency() {
-        let root = StubDirectory::new("my-repo")
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            )
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[dependencies]\nbilling = { path = \"../gone\" }\n",
-            ));
+        let root = shop_and_billing("dependencies", "billing = { path = \"../gone\" }");
 
-        let shop = &graph_of(&root).nodes[1];
-
-        assert_eq!(shop.dependencies, vec![]);
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![]);
     }
 
     #[test]
     fn a_path_that_leads_outside_the_repository_gives_no_dependency() {
-        let root = StubDirectory::new("my-repo")
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            )
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[dependencies]\nbilling = { path = \"../../billing\" }\n",
-            ));
+        let root = shop_and_billing("dependencies", "billing = { path = \"../../billing\" }");
 
-        let shop = &graph_of(&root).nodes[1];
-
-        assert_eq!(shop.dependencies, vec![]);
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![]);
     }
 
     #[test]
     fn a_path_to_a_broken_crate_gives_no_dependency() {
         let root = StubDirectory::new("my-repo")
             .with_directory(StubDirectory::new("billing").with_file("Cargo.toml", "[package"))
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[dependencies]\nbilling = { path = \"../billing\" }\n",
-            ));
+            .with_directory(shop_listing("dependencies", BILLING_BY_PATH));
 
-        let shop = &graph_of(&root).nodes[1];
-
-        assert_eq!(shop.dependencies, vec![]);
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![]);
     }
 
     #[test]
     fn a_crate_depends_on_a_crate_that_the_scanner_finds_after_it() {
         let root = StubDirectory::new("my-repo")
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[dependencies]\nbilling = { path = \"../billing\" }\n",
-            ))
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            );
+            .with_directory(shop_listing("dependencies", BILLING_BY_PATH))
+            .with_directory(package("billing", "billing"));
 
-        let shop = &graph_of(&root).nodes[0];
-
-        assert_eq!(
-            shop.dependencies,
-            vec![Dependency {
-                target: 1,
-                count: 1,
-                ..Dependency::default()
-            }]
-        );
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(0, 1, 1)]);
     }
 
     #[test]
     fn a_crate_from_the_internet_gives_no_dependency() {
-        let root = StubDirectory::new("my-repo")
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            )
-            .with_directory(StubDirectory::new("shop").with_file(
-                "Cargo.toml",
-                "[package]\nname = \"shop\"\n\n[dependencies]\nbilling = \"1\"\n",
-            ));
+        let root = shop_and_billing("dependencies", "billing = \"1\"");
 
-        let shop = &graph_of(&root).nodes[1];
-
-        assert_eq!(shop.dependencies, vec![]);
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![]);
     }
 
     #[test]
@@ -841,39 +601,26 @@ mod tests {
                     .with_directory(member("api"))
                     .with_directory(member("web")),
             )
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            );
+            .with_directory(package("billing", "billing"));
 
-        let shop = &graph_of(&root).nodes[0];
-
-        assert_eq!(
-            shop.dependencies,
-            vec![Dependency {
-                target: 1,
-                count: 2,
-                ..Dependency::default()
-            }]
-        );
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(0, 1, 2)]);
     }
 
     #[test]
-    fn a_dependency_between_members_of_the_same_workspace_does_not_show() {
+    fn a_dependency_between_members_of_the_same_workspace_shows_inside_it() {
         let root = StubDirectory::new("shop")
             .with_file("Cargo.toml", "[workspace]\nmembers = [\"api\", \"web\"]\n")
-            .with_directory(
-                StubDirectory::new("api")
-                    .with_file("Cargo.toml", "[package]\nname = \"shop-api\"\n"),
-            )
+            .with_directory(package("api", "shop-api"))
             .with_directory(StubDirectory::new("web").with_file(
                 "Cargo.toml",
                 "[package]\nname = \"shop-web\"\n\n[dependencies]\nshop-api = { path = \"../api\" }\n",
             ));
 
-        let shop = &graph_of(&root).nodes[0];
+        let graph = graph_of(&root);
 
-        assert_eq!(shop.dependencies, vec![]);
+        assert_eq!(top_level_dependencies(&graph), vec![]);
+        let members = graph.children_of(Some(0));
+        assert_eq!(graph.dependencies_between(&members), vec![(1, 0, 1)]);
     }
 
     #[test]
@@ -882,26 +629,14 @@ mod tests {
             .with_directory(
                 StubDirectory::new("backend")
                     .with_file("Cargo.toml", "[workspace]\nmembers = [\"api\"]\n")
-                    .with_directory(
-                        StubDirectory::new("api")
-                            .with_file("Cargo.toml", "[package]\nname = \"backend-api\"\n"),
-                    ),
+                    .with_directory(package("api", "backend-api")),
             )
             .with_directory(StubDirectory::new("tools").with_file(
                 "Cargo.toml",
                 "[package]\nname = \"tools\"\n\n[dependencies]\nbackend-api = { path = \"../backend/api\" }\n",
             ));
 
-        let tools = &graph_of(&root).nodes[1];
-
-        assert_eq!(
-            tools.dependencies,
-            vec![Dependency {
-                target: 0,
-                count: 1,
-                ..Dependency::default()
-            }]
-        );
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(1, 0, 1)]);
     }
 
     #[test]
@@ -919,21 +654,9 @@ mod tests {
                         "[package]\nname = \"shop-api\"\n\n[dependencies]\nbilling = { workspace = true }\n",
                     )),
             )
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            );
+            .with_directory(package("billing", "billing"));
 
-        let shop = &graph_of(&root).nodes[0];
-
-        assert_eq!(
-            shop.dependencies,
-            vec![Dependency {
-                target: 1,
-                count: 1,
-                ..Dependency::default()
-            }]
-        );
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(0, 1, 1)]);
     }
 
     #[test]
@@ -944,21 +667,9 @@ mod tests {
                 "Cargo.toml",
                 "[workspace]\nmembers = []\n\n[package]\nname = \"shop\"\n\n[dependencies]\nbilling = { path = \"../billing\" }\n",
             ))
-            .with_directory(
-                StubDirectory::new("billing")
-                    .with_file("Cargo.toml", "[package]\nname = \"billing\"\n"),
-            );
+            .with_directory(package("billing", "billing"));
 
-        let shop = &graph_of(&root).nodes[0];
-
-        assert_eq!(
-            shop.dependencies,
-            vec![Dependency {
-                target: 1,
-                count: 1,
-                ..Dependency::default()
-            }]
-        );
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(0, 1, 1)]);
     }
 
     #[test]
@@ -973,15 +684,56 @@ mod tests {
                 "[package]\nname = \"tools\"\n\n[dependencies]\nshop = { path = \"../shop\" }\n",
             ));
 
-        let tools = &graph_of(&root).nodes[1];
+        assert_eq!(top_level_dependencies(&graph_of(&root)), vec![(1, 0, 1)]);
+    }
+
+    #[test]
+    fn beneath_a_crate_sit_its_folders_rs_files_and_what_they_declare() {
+        let root = package("shop", "shop").with_directory(
+            StubDirectory::new("src")
+                .with_file("cart.rs", "pub struct Cart;\n\npub fn checkout() {}\n"),
+        );
+
+        let graph = graph_of(&root);
+        let cart = graph.node_named(&["shop", "src", "cart.rs"].map(String::from));
+
+        assert_eq!(names_beneath(&graph, cart), vec!["Cart", "checkout"]);
+    }
+
+    #[test]
+    fn a_function_calling_a_function_of_a_crate_listed_with_a_path_depends_on_it() {
+        let root = StubDirectory::new("my-repo")
+            .with_directory(
+                package("billing", "billing").with_file("lib.rs", "pub fn charge() {}\n"),
+            )
+            .with_directory(
+                shop_listing("dependencies", BILLING_BY_PATH)
+                    .with_file("lib.rs", "pub fn sell() { billing::charge(); }\n"),
+            );
+
+        let graph = graph_of(&root);
+        let sell = graph.node_named(&["shop", "lib.rs", "sell"].map(String::from));
+        let charge = graph.node_named(&["billing", "lib.rs", "charge"].map(String::from));
 
         assert_eq!(
-            tools.dependencies,
-            vec![Dependency {
-                target: 0,
-                count: 1,
-                ..Dependency::default()
-            }]
+            graph.nodes[sell.unwrap()].dependencies[0].target,
+            charge.unwrap()
         );
+    }
+
+    #[test]
+    fn a_workspace_member_owns_the_code_in_its_folder() {
+        let root = StubDirectory::new("shop")
+            .with_file(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"api\"]\n\n[package]\nname = \"shop\"\n",
+            )
+            .with_file("main.rs", "fn main() {}\n")
+            .with_directory(package("api", "shop-api").with_file("lib.rs", "pub fn serve() {}\n"));
+
+        let graph = graph_of(&root);
+
+        assert_eq!(names_beneath(&graph, Some(0)), vec!["shop-api", "main.rs"]);
+        assert_eq!(names_beneath(&graph, Some(1)), vec!["lib.rs"]);
     }
 }
