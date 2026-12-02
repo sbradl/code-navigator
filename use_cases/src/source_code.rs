@@ -8,6 +8,8 @@ pub(crate) struct Declaration {
     pub name: String,
     /// A class, struct, interface, enum or type alias; otherwise a function or method.
     pub is_type: bool,
+    /// A Rust `impl` block: its methods belong to the type it names.
+    pub is_impl: bool,
     pub line: usize,
     pub last_line: usize,
     pub members: Vec<Declaration>,
@@ -99,7 +101,7 @@ impl Language {
         }
     }
 
-    /// `impl Shop` is a type of its own named `Shop`, beside the struct, holding the methods.
+    /// `impl Shop` hands its methods to `Shop`; see `with_impls_merged`.
     fn rust() -> Language {
         Language {
             grammar: tree_sitter_rust::LANGUAGE.into(),
@@ -133,7 +135,7 @@ impl Language {
         };
         let mut found = Vec::new();
         self.find(tree.root_node(), &Code(&source), false, &mut found);
-        found
+        with_impls_merged(found)
     }
 
     /// Types anywhere, and functions outside types.
@@ -158,6 +160,7 @@ impl Language {
         let mut declaration = Declaration {
             name: code.name_of(node)?,
             is_type: self.types.contains(&node.kind()),
+            is_impl: node.kind() == "impl_item",
             line: node.start_position().row + 1,
             last_line: node.end_position().row + 1,
             ..Declaration::default()
@@ -203,6 +206,32 @@ impl Language {
     }
 }
 
+/// Each impl block's members and names go to the type of the same name in the file.
+/// An impl of a type declared elsewhere stays a type node of its own, after the file's
+/// other declarations, and the impls of one such type share that node.
+fn with_impls_merged(mut declarations: Vec<Declaration>) -> Vec<Declaration> {
+    declarations.sort_by_key(|declaration| declaration.is_impl);
+    let mut merged: Vec<Declaration> = Vec::new();
+    for declaration in declarations {
+        let same_type = merged
+            .iter_mut()
+            .find(|known| known.is_type && known.name == declaration.name);
+        match same_type {
+            Some(same_type) if declaration.is_impl => same_type.absorb(declaration),
+            _ => merged.push(declaration),
+        }
+    }
+    merged
+}
+
+impl Declaration {
+    fn absorb(&mut self, impl_block: Declaration) {
+        self.members.extend(impl_block.members);
+        self.used_names.extend(impl_block.used_names);
+        self.called_names.extend(impl_block.called_names);
+    }
+}
+
 /// In C#, `order.Status` names a member of `order`, not the type `Status`.
 fn is_member_name(node: SyntaxNode) -> bool {
     node.parent().is_some_and(|parent| {
@@ -219,13 +248,14 @@ impl Code<'_> {
     }
 
     /// The `name` of a declaration, the name a C++ function's declarator gives,
-    /// like `Shop::sell`, or the `type` of a Rust `impl` block.
+    /// like `Shop::sell`, or the `type` of a Rust `impl` block without generics: `Shop<T>` is `Shop`.
     fn name_of(&self, node: SyntaxNode) -> Option<String> {
         if let Some(name) = node.child_by_field_name("name") {
             return Some(self.text(name).to_string());
         }
         let Some(mut declarator) = node.child_by_field_name("declarator") else {
-            return Some(self.text(node.child_by_field_name("type")?).to_string());
+            let implemented = self.text(node.child_by_field_name("type")?);
+            return Some(implemented.split('<').next()?.to_string());
         };
         while let Some(inner) = declarator.child_by_field_name("declarator") {
             declarator = inner;
@@ -339,20 +369,29 @@ mod tests {
     }
 
     #[test]
-    fn rust_finds_types_impl_blocks_with_their_methods_and_functions() {
-        let source = "pub struct Cart;\n\nimpl Cart {\n    pub fn pay(&self) { self.billing.charge(); total(); }\n}\n\npub trait Billing { fn charge(&self); }\n\npub fn total() -> u32 { 0 }\n";
+    fn rust_types_hold_the_methods_of_their_impl_blocks_and_functions_stand_alone() {
+        let source = "pub struct Cart;\n\nimpl Cart {\n    pub fn pay(&self) { self.billing.charge(); total(); }\n}\n\npub trait Billing { fn charge(&self); }\n\nimpl Billing for Cart {\n    fn charge(&self) { Receipt::print(); }\n}\n\npub fn total() -> u32 { 0 }\n";
 
         let declarations = Language::of("cart.rs").unwrap().declarations(source);
 
+        assert_eq!(names(&declarations), vec!["Cart", "Billing", "total"]);
+        assert_eq!(names(&declarations[0].members), vec!["pay", "charge"]);
+        assert_eq!((declarations[0].line, declarations[0].last_line), (1, 1));
+        assert!(declarations[0].used_names.contains("Billing"));
+        assert_eq!(names(&declarations[1].members), vec!["charge"]);
         assert_eq!(
-            names(&declarations),
-            vec!["Cart", "Cart", "Billing", "total"]
-        );
-        assert_eq!(names(&declarations[1].members), vec!["pay"]);
-        assert_eq!(names(&declarations[2].members), vec!["charge"]);
-        assert_eq!(
-            declarations[1].members[0].called_names,
+            declarations[0].members[0].called_names,
             BTreeSet::from(["charge".to_string(), "total".to_string()])
         );
+    }
+
+    #[test]
+    fn rust_impl_blocks_of_a_type_declared_elsewhere_share_one_node_named_without_generics() {
+        let source = "impl<T> Shop<T> {\n    fn sell(&self) {}\n}\n\nimpl Display for Shop<u8> {\n    fn fmt(&self) {}\n}\n\nfn open() {}\n";
+
+        let declarations = Language::of("shop.rs").unwrap().declarations(source);
+
+        assert_eq!(names(&declarations), vec!["open", "Shop"]);
+        assert_eq!(names(&declarations[1].members), vec!["sell", "fmt"]);
     }
 }
