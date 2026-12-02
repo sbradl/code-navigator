@@ -19,6 +19,10 @@ run = "cargo test --workspace"
 description = "Time frames while zooming through large made-up repositories"
 run = "cargo test --release -p app zoom_performance -- --ignored --nocapture --test-threads 1"
 
+[tasks.readme-screenshots]
+description = "Render the README screenshots from a made-up demo repository into docs/images"
+run = "cargo test --release -p app readme_screenshots -- --ignored --nocapture"
+
 [tasks.check]
 description = "Everything CI and the pre-push hook run"
 depends = ["format", "architecture", "test"]

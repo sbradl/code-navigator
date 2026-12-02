@@ -200,6 +200,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui_kittest",
+ "image",
  "rfd",
  "use_cases",
 ]
@@ -919,10 +920,14 @@ checksum = "0979c2e37860fcf13a2bea77508607f067a9a6a84ba9bd47b5e298582fb59b86"
 dependencies = [
  "eframe",
  "egui",
+ "egui-wgpu",
+ "image",
  "kittest",
  "log",
+ "pollster",
  "serde",
  "toml",
+ "wgpu",
 ]
 
 [[package]]

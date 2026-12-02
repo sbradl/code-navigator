@@ -14,6 +14,8 @@ mod graph_renderer;
 mod graph_view;
 mod main_window;
 mod process_launcher;
+#[cfg(test)]
+mod readme_screenshots;
 mod scan;
 mod top_bar;
 #[cfg(test)]
