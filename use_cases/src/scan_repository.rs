@@ -19,12 +19,11 @@ impl ScanRepositoryUseCase {
     /// the repository; then one error node per folder it could not read.
     pub fn handle(&self, folder: &dyn Directory) -> (Graph, ScanReport) {
         let mut report = ScanReport::default();
-        let mut languages = languages();
-        let unreadable = report.time("walking the folders", || {
-            walk(folder, &mut visitors_of(&mut languages))
-        });
-        let graphs: Vec<Graph> = languages
+        let (names, mut visitors): (Vec<_>, Vec<_>) = languages().into_iter().unzip();
+        let unreadable = report.time("walking the folders", || walk(folder, &mut visitors));
+        let graphs: Vec<Graph> = names
             .into_iter()
+            .zip(visitors)
             .map(|(name, visitor)| graph_of(visitor, name, &mut report))
             .collect();
         let mut graph = Graph::merged(graphs);
@@ -43,14 +42,6 @@ fn languages() -> Vec<(&'static str, Box<dyn Visitor>)> {
         (".NET", Box::new(DotNetVisitor::default())),
         ("TypeScript", Box::new(TypeScriptVisitor::default())),
     ]
-}
-
-fn visitors_of<'a>(languages: &'a mut [(&str, Box<dyn Visitor>)]) -> Vec<&'a mut dyn Visitor> {
-    languages
-        .iter_mut()
-        // the cast shortens each boxed visitor's `'static` bound to `'a`
-        .map(|(_, visitor)| visitor.as_mut() as &mut dyn Visitor)
-        .collect()
 }
 
 impl ScanReport {

@@ -95,9 +95,10 @@ impl File for StubFile {
 }
 
 /// The graph a visitor of type `V` builds from one walk over `root`.
-pub fn walked_graph<V: Visitor + Default>(root: &StubDirectory) -> crate::Graph {
-    let mut visitor = Box::new(V::default());
-    walk(root, &mut [visitor.as_mut()]);
+pub fn walked_graph<V: Visitor + Default + 'static>(root: &StubDirectory) -> crate::Graph {
+    let mut visitors: [Box<dyn Visitor>; 1] = [Box::new(V::default())];
+    walk(root, &mut visitors);
+    let [visitor] = visitors;
     visitor.graph()
 }
 

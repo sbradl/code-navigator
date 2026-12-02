@@ -28,7 +28,7 @@ pub(crate) struct UnreadableFolder {
 /// returns the folders it could not read.
 pub(crate) fn walk(
     repository: &dyn Directory,
-    visitors: &mut [&mut dyn Visitor],
+    visitors: &mut [Box<dyn Visitor>],
 ) -> Vec<UnreadableFolder> {
     let mut walk = Walk {
         visitors,
@@ -39,13 +39,13 @@ pub(crate) fn walk(
     walk.unreadable
 }
 
-struct Walk<'a, 'b> {
-    visitors: &'a mut [&'b mut dyn Visitor],
+struct Walk<'a> {
+    visitors: &'a mut [Box<dyn Visitor>],
     folder_path: Vec<String>,
     unreadable: Vec<UnreadableFolder>,
 }
 
-impl Walk<'_, '_> {
+impl Walk<'_> {
     fn visit_directory(&mut self, directory: &dyn Directory) {
         self.folder_path.push(directory.name());
         if let Err(error) = self.visit_contents(directory) {
@@ -73,7 +73,7 @@ impl Walk<'_, '_> {
 
     fn tell_visitors(&mut self, step: impl Fn(&mut dyn Visitor, &[String])) {
         for visitor in self.visitors.iter_mut() {
-            step(&mut **visitor, &self.folder_path);
+            step(visitor.as_mut(), &self.folder_path);
         }
     }
 }
