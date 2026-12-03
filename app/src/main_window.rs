@@ -492,7 +492,16 @@ mod tests {
 
         assert_eq!(
             world.launcher.0.borrow()[0].1,
-            vec!["--goto", "/home/me/shop/shop/Cart.cs:1"]
+            vec![
+                "--goto".to_string(),
+                // Windows joins with a backslash
+                format!(
+                    "{}:1",
+                    std::path::Path::new("/home/me/shop")
+                        .join("shop/Cart.cs")
+                        .display()
+                )
+            ]
         );
     }
 
