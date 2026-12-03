@@ -66,7 +66,13 @@ mod tests {
                 "code".to_string(),
                 vec![
                     "--goto".to_string(),
-                    "/home/me/shop/src/Cart.cs:12".to_string()
+                    // Windows joins with a backslash
+                    format!(
+                        "{}:12",
+                        std::path::Path::new("/home/me/shop")
+                            .join("src/Cart.cs")
+                            .display()
+                    )
                 ]
             )
         );
