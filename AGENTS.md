@@ -31,3 +31,6 @@ Code reads like prose where sensible: small methods (up to about 25 lines), one 
 
 ## Checks
 `mise run check` runs format, architecture and tests; CI and the pre-push hook run the same. After cloning, run `mise run install-hooks` once.
+
+## Releases
+Push a tag `vX.Y.Z` on a green `main` commit: the `build` workflow publishes a GitHub release with the Linux and Windows binaries, and notes from the English `CHANGELOG.json` entries new or reworded since the previous tag (`mise run release-notes`).

@@ -37,3 +37,19 @@ run = [
     "mise x rust@1.99.1 zig@0.17.1 github:rust-cross/cargo-zigbuild@0.24.1 -- cargo zigbuild --release -p app --target x86_64-pc-windows-gnu",
     "cp target/x86_64-pc-windows-gnu/release/app.exe target/x86_64-pc-windows-gnu/release/code-navigator.exe",
 ]
+
+[tasks.release-notes]
+description = "Print the English changelog entries that are new or reworded since the previous version tag, as Markdown"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
+old=$( [ -n "$previous" ] && git show "$previous:CHANGELOG.json" || echo '{}')
+jq -r --argjson old "$old" '
+  def section(key; title):
+    (($old[key] // []) | map(.en)) as $seen
+    | [.[key][] | select(.en as $en | $seen | index($en) | not) | "- " + .en]
+    | if length > 0 then "## \(title)\n\n" + join("\n") + "\n" else empty end;
+  [section("added"; "Added"), section("changed"; "Changed")] | join("\n")
+' CHANGELOG.json
+'''
